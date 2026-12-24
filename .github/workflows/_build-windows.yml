@@ -26,7 +26,7 @@ jobs:
 
       - uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21'
 
       # Node for the ts-xml round-trips (tsc + fast-xml-parser via npm).

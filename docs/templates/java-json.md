@@ -20,8 +20,8 @@ The output package defaults to `com.mobitv.generated.json`; override with
 
 ## Toolchain & dependencies
 
-- **JDK.** The test harness builds at `source`/`target` 1.8; CI runs Temurin
-  JDK 21. Java 11+ is fine.
+- **JDK.** The test harness builds at `source`/`target` 1.8; CI runs
+  OpenJDK 21. Java 11+ is fine.
 - **`org.json`** — the JSON model. Maven coordinates:
   `org.json:json:20231013`.
 - **`org.apache.commons.codec`** — base64/hex encoding. Maven coordinates
