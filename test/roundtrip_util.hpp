@@ -68,6 +68,14 @@ namespace xsdtest {
 			std::vector<std::string>(),
 		const std::string& extraFlags = std::string());
 
+	/* The json-c targets ("c-json-jsonc", "cpp-json-jsonc") for hand-written
+	 * drivers: build `sources` (relative to `dir`) against json-c + libb64
+	 * into `out`. */
+	CommandResult compileJsonC(const std::string& target,
+	                           const std::string& dir,
+	                           const std::vector<std::string>& sources,
+	                           const std::string& out);
+
 	/* python-sax: emit binding + self-checking driver, run the driver
 	 * (marshal(unmarshal(x)) == x), assert clean exit. */
 	::testing::AssertionResult pythonRoundtrip(const std::string& xsdPath);

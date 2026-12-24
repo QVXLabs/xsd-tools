@@ -288,6 +288,23 @@ namespace xsdtest {
 		return runCommand(cc.str(), dir);
 	}
 
+	CommandResult compileJsonC(const std::string& target,
+	                           const std::string& dir,
+	                           const std::vector<std::string>& sources,
+	                           const std::string& out) {
+		const bool cxx = (target == "cpp-json-jsonc");
+		std::ostringstream cc;
+		cc << (cxx ? CXX_COMPILER " -std=c++11" : C_COMPILER " -std=c11")
+		   << includeFlag(dir)
+		   << includeFlags(LIBB64_INCLUDE_DIR)
+		   << includeFlags(JSONC_INCLUDE_DIR);
+		for (size_t i = 0; i < sources.size(); ++i)
+			cc << " '" << sources[i] << "'";
+		cc << " '" << LIBB64_ARCHIVE << "' " << JSONC_LINK
+		   << " -o '" << out << "'";
+		return runCommand(cc.str(), dir);
+	}
+
 	::testing::AssertionResult expatRoundtrip(
 			const std::string& target, const std::string& xsdPath,
 			const std::vector<std::string>& templateArgs,

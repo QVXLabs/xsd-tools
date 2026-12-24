@@ -186,6 +186,7 @@ else()
     expatTargetsTests.cpp
     elementTests.cpp
     facetTests.cpp
+    modelBugTests.cpp
     parserTests.cpp
     resourceTests.cpp
     ${GENERATED_ROUNDTRIP_SOURCES})
