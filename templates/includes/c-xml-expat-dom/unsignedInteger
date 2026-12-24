@@ -16,7 +16,7 @@ function unsignedInteger:instanceOf()
 end
 
 function unsignedInteger:typeName()
-   return ("xml_unsignedInteger")
+   return cname("unsignedInteger")
 end
 
 function unsignedInteger:inlineScalar()

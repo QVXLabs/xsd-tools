@@ -38,33 +38,33 @@ static char* dupOrNull(const char* s) {
 }
 
 /* --- unmarshal callbacks (post-order: children before parent) --- */
-static void cap_subject(struct xml_marshaller* m, const xml_subject* o, uint32_t p) {
+static void cap_subject(struct xml_marshaller* m, const xml_subject* o, xml_ElementId p) {
 	(void)m; (void)p; free(g_subject); g_subject = dupOrNull(o->pContent_);
 }
-static void cap_priority(struct xml_marshaller* m, const xml_priority* o, uint32_t p) {
+static void cap_priority(struct xml_marshaller* m, const xml_priority* o, xml_ElementId p) {
 	(void)m; (void)p; g_priority = o->Content_;
 }
-static void cap_header(struct xml_marshaller* m, const xml_header* o, uint32_t p) {
+static void cap_header(struct xml_marshaller* m, const xml_header* o, xml_ElementId p) {
 	(void)m; (void)p;
 	free(g_id);   g_id   = dupOrNull(o->pid_);
 	free(g_kind); g_kind = dupOrNull(o->pkind_);
 }
-static void cap_endpoint(struct xml_marshaller* m, const xml_endpoint* o, uint32_t p) {
+static void cap_endpoint(struct xml_marshaller* m, const xml_endpoint* o, xml_ElementId p) {
 	(void)m; (void)p; free(g_pendEndpoint); g_pendEndpoint = dupOrNull(o->pContent_);
 }
-static void cap_lang(struct xml_marshaller* m, const xml_lang* o, uint32_t p) {
+static void cap_lang(struct xml_marshaller* m, const xml_lang* o, xml_ElementId p) {
 	(void)m; (void)p; free(g_pendLang); g_pendLang = dupOrNull(o->pContent_);
 }
-static void cap_hop(struct xml_marshaller* m, const xml_hop* o, uint32_t p) {
+static void cap_hop(struct xml_marshaller* m, const xml_hop* o, xml_ElementId p) {
 	(void)m; (void)p;
 	g_hops = (HopRec*)realloc(g_hops, (g_nhops + 1) * sizeof(*g_hops));
 	g_hops[g_nhops].endpoint = g_pendEndpoint;
 	g_hops[g_nhops].lang     = g_pendLang;
-	g_hops[g_nhops].seq      = o->seq_;
+	g_hops[g_nhops].seq      = o->pseq_ ? *o->pseq_ : 0;
 	g_pendEndpoint = g_pendLang = NULL;
 	g_nhops++;
 }
-static void cap_message(struct xml_marshaller* m, const xml_message* o, uint32_t p) {
+static void cap_message(struct xml_marshaller* m, const xml_message* o, xml_ElementId p) {
 	(void)m; (void)o; (void)p;
 }
 
@@ -106,7 +106,7 @@ int main(void) {
 
 	/* re-marshal in schema order (xml_marshal emits the <?xml?> prologue),
 	   appending this endpoint's hop */
-	const xml_marshal_message_xsd* root = xml_marshal(&m);
+	const xml_marshal_document* root = xml_marshal(&m);
 	xml_message msg = {0};
 	const xml_marshal_message* mm = root->marshal_message(&m, &msg);
 
@@ -118,7 +118,7 @@ int main(void) {
 	mh->marshal_priority(&m, &pri);
 
 	for (size_t i = 0; i < g_nhops; i++) {
-		xml_hop hop = {0}; hop.seq_ = g_hops[i].seq;
+		xml_hop hop = {0}; hop.pseq_ = &g_hops[i].seq;
 		const xml_marshal_hop* mhop = mm->marshal_hop(&m, &hop);
 		xml_endpoint ep = {0}; ep.pContent_ = g_hops[i].endpoint;
 		mhop->marshal_endpoint(&m, &ep);
@@ -126,7 +126,8 @@ int main(void) {
 		mhop->marshal_lang(&m, &lg);
 	}
 
-	xml_hop newHop = {0}; newHop.seq_ = (int32_t)(g_nhops + 1);
+	const int32_t newSeq = (int32_t)(g_nhops + 1);
+	xml_hop newHop = {0}; newHop.pseq_ = &newSeq;
 	const xml_marshal_hop* mnh = mm->marshal_hop(&m, &newHop);
 	xml_endpoint nep = {0}; nep.pContent_ = (char*)"ep2";
 	mnh->marshal_endpoint(&m, &nep);

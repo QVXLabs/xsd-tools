@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+    <xs:element name="playlist" type="PlaylistType"/>
+    <xs:complexType name="PlaylistType">
+        <xs:sequence>
+            <xs:element name="Track" maxOccurs="unbounded">
+                <xs:complexType>
+                    <xs:attribute name="id" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="year" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="plays" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="bitrate" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="Disc" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="Side" type="xs:unsignedInt" use="required"/>
+                </xs:complexType>
+            </xs:element>
+            <xs:element name="Segue" minOccurs="0" maxOccurs="unbounded">
+                <xs:complexType>
+                    <xs:attribute name="head" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="tail" type="xs:unsignedInt" use="required"/>
+                    <xs:attribute name="weight" type="xs:int" use="required"/>
+                </xs:complexType>
+            </xs:element>
+            <xs:element name="Cover" type="xs:string"/>
+        </xs:sequence>
+        <xs:attribute name="owner" type="xs:string" use="required"/>
+        <xs:attribute name="title" type="xs:string" use="required"/>
+        <xs:attribute name="autoplay" type="xs:boolean" default="false"/>
+    </xs:complexType>
+</xs:schema>

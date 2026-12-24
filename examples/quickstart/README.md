@@ -133,11 +133,13 @@ otherwise.
 
 - **`ep1_producer.py`** — builds a `message` object (header + first hop) with the
   generated `python-sax` classes and marshals it to stdout. No input.
-- **`ep5_sink.cpp`** — `cpp-xml-expat` (C++ streaming). The generated
-  `Marshaller` reports each element through an `on_<name>` hook at its *end* tag
-  (post-order), so [`relay_util.hpp`](relay_util.hpp) captures the typed elements
-  and re-emits them in schema order with one extra `<hop>`. `ep5` also asserts
-  the header survived and five ordered hops accumulated.
+- **`ep5_sink.cpp`** — `cpp-xml-expat` (C++ streaming). A subclass of the
+  generated `Unmarshaller` receives each element through an `on_<name>` hook at
+  its *end* tag (post-order) and copies out its values;
+  [`relay_util.hpp`](relay_util.hpp) then re-emits them in schema order through
+  the generated `Marshaller` scopes (`message.marshal_hop(...)` only exists on
+  an open `<message>`) with one extra `<hop>`. `ep5` also asserts the header
+  survived and five ordered hops accumulated.
 - **`ep2_relay.c`** — `c-xml-expat` (C streaming). The same idea in C: the
   generated `xml_marshaller` reports each element through `unmarshal_<name>`
   *function pointers* (post-order); the endpoint copies out the values it needs,

@@ -12,7 +12,7 @@ function double:new(typeFactory, typedef)
 end
 
 function double:typeName()
-   return ("xml_double")
+   return cname("double")
 end
 
 function double:inlineScalar()
@@ -46,6 +46,7 @@ function double:defDestroy()
 end
 
 function double:test()
-   return "432.23445532"
+   -- %f prints six decimals: sample a value it reproduces exactly
+   return "432.250000"
 end
 ]

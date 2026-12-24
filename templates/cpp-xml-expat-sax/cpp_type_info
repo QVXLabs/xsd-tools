@@ -1,24 +1,19 @@
 [@lua -- XSD -> C++11 type descriptors for the cpp-xml-expat target.
-	-- Mirrors c-xml-expat-sax/c_type_info in shape (a table keyed by XSD type
-	-- name plus a narrowing helper) but each descriptor emits modern C++:
-	-- std::string / fixed-width ints / std::vector<uint8_t> / std::vector<T>.
-	-- A descriptor provides:
-	--   type      'cpp_type' | 'cpp_list'
-	--   cppType() member declaration type (e.g. 'std::string', 'int32_t')
-	--   marshal(obj)        expression: value -> std::string fragment
-	--   parse(src, obj)     statement(s): assign parsed `src` (std::string) into
-	--                       `obj`
-	--   numeric             true for arithmetic scalars (facet enum compares the
-	--                       value, not its text)
-	--   test.assign(facets) C++ initializer expression for a test value
-	--   test.assert(a, b)   throw-on-mismatch C++ statement
-	-- Lists also expose baseType().
+	-- A scalar descriptor provides:
+	--   kind            'int' | 'float' | 'bool' | 'str' | 'bin'
+	--   ctype           C++ value type (the byte type for 'bin')
+	--   cls             Marshaller::<cls> that writes one value
+	--   parse           file-static helper that reads one value from text
+	--   max             ('bin') helper bounding the decoded size of a text
+	-- A list(T) descriptor is {kind = 'list', base = <scalar descriptor>}.
+	include 'shared/cnamespace'
+	include 'shared/attr'
+	-- C++ namespace of every generated name (-cnamespace)
+	cns = cnamespace()
+	CNS = cns:upper()
 
-	-- Escape a codegen-known literal for embedding in a C++ source string
-	-- literal (backslash, quote, control chars). Used for enum/default/fixed
-	-- values and -test sample strings baked into generated source. Control
-	-- chars use octal (bounded to 3 digits) so a following digit can't extend
-	-- the escape, as \x would. Shared with the binding template via `cppStr`.
+	-- Escape a codegen-known literal for a C++ string literal. Control chars
+	-- use 3-digit octal so a following digit can't extend the escape.
 	local function cppEsc_(s)
 		return (tostring(s):gsub('[%z\1-\31\\"]', function(c)
 			local m = {['\\'] = '\\\\', ['"'] = '\\"', ['\n'] = '\\n',
@@ -28,222 +23,57 @@
 	end
 	function cppStr(s) return '"'..cppEsc_(s)..'"' end
 
-	-- scalar string-like (xs:string, dates, URIs, ...)
-	local function makeStr()
-		return {
-			type = 'cpp_type',
-			cppType = function() return 'std::string' end,
-			numeric = false,
-			-- the value assigns straight from a const char*, so attribute
-			-- dispatch can use the raw expat string without a std::string copy.
-			cstrSrc = true,
-			-- runtime XML entity-escape before the value lands in an element
-			-- body or attribute (blocks markup injection).
-			marshal = function(obj) return 'xml_escape('..obj..')' end,
-			-- value expression (no assignment); parse is the assigning form
-			parseExpr = function(src) return src end,
-			parse = function(src, obj)
-				return obj..' = '..src..';\n'
-			end,
-			-- C++ initializer literal for a default/fixed value (codegen-known)
-			defaultExpr = function(v) return cppStr(v) end,
-			test = {
-				assign = function(facets)
-					local s = facets_sampleString(facets)
-					-- source-escape: an enum sample may contain quotes/backslashes
-					if s then return cppStr(s) end
-					local tbl = {'"arch"', '"Ancestor"', '"Interaction"',
-						'"Productivity"', '"Jelly"', '"Glue"', '"Way"'}
-					return tbl[math.random(1, #tbl)]
-				end,
-				assert = function(a, b)
-					return '\tif ('..a..' != '..b..') throw std::runtime_error('
-						..'"mismatch");\n'
-				end,
-			},
-		}
+	-- An integer literal without leading zeros (octal) or '+'. One of more than
+	-- 9 digits may not fit an int: it gets a 64-bit suffix when `wide`, and is
+	-- nil otherwise.
+	function cppIntLiteral(v, wide)
+		local sign, digits = tostring(v):match('^%s*([+-]?)0*(%d+)%s*$')
+		if not digits then return nil end
+		sign = sign == '-' and '-' or ''
+		if #digits <= 9 then return sign..digits end
+		if not wide then return nil end
+		return sign..digits..((sign == '' and #digits > 18) and 'ULL' or 'LL')
 	end
 
-	-- numeric scalar. kind: 's' signed int, 'u' unsigned int, 'f' float
-	-- (parseFn then names the strto* call). Integers parse through the widest
-	-- strto* then range-check on narrowing, so an unfaceted narrow type rejects
-	-- out-of-range input instead of silently wrapping. Floats round-trip via
-	-- xml_ftoa (max_digits10), not std::to_string's fixed 6 digits.
-	local function makeNum(name, kind, parseFn)
-		local isFloat = (kind == 'f')
-		local function valExpr(src)
-			if kind == 's' then
-				return 'xml_narrowS<'..name..'>(std::stoll('..src..'))'
-			elseif kind == 'u' then
-				return 'xml_narrowU<'..name..'>(std::stoull('..src..'))'
-			end
-			return '('..name..')'..parseFn..'('..src..')'
-		end
-		return {
-			type = 'cpp_type',
-			cppType = function() return name end,
-			numeric = true,
-			marshal = function(obj)
-				return isFloat and ('xml_ftoa('..obj..')')
-					or ('std::to_string('..obj..')')
-			end,
-			parseExpr = valExpr,
-			parse = function(src, obj)
-				return obj..' = '..valExpr(src)..';\n'
-			end,
-			-- emit the value as a literal; strip an integer's leading zeros so
-			-- it isn't read as octal (floats keep their lexical form).
-			defaultExpr = function(v)
-				if isFloat then return v end
-				return (v:gsub('^([+-]?)0+(%d)', '%1%2'))
-			end,
-			test = {
-				assign = function(facets)
-					if isFloat then
-						return string.format('%.1f',
-							math.random() * 1000.0)
-					end
-					return facets_sampleInt(facets)
-						or string.format('%.0f',
-							math.floor(math.random() * 2147483647.0))
-				end,
-				assert = function(a, b)
-					return '\tif ('..a..' != '..b..') throw std::runtime_error('
-						..'"mismatch");\n'
-				end,
-			},
-		}
+	local cpp_str = {kind = 'str', ctype = 'const char*', cls = 'String'}
+	local cpp_bool = {kind = 'bool', ctype = 'bool', cls = 'Bool',
+		parse = 'parseBool_'}
+	-- fmt is the printf conversion; strto parses into the `long` type
+	local function makeInt(bits, signed, fmt, strto, long)
+		local name = (signed and 'Int' or 'UInt')..bits
+		return {kind = 'int', ctype = (signed and 'int' or 'uint')..bits..'_t',
+			cls = name, parse = 'parse'..name..'_', fmt = fmt, strto = strto,
+			long = long, bits = bits, signed = signed}
+	end
+	-- fromText is the expression that parses the text `s`
+	local function makeFloat(ctype, name, fmt, fromText)
+		return {kind = 'float', ctype = ctype, cls = name,
+			parse = 'parse'..name..'_', fmt = fmt, fromText = fromText}
+	end
+	local function makeBin(name)
+		return {kind = 'bin', ctype = 'uint8_t', cls = name,
+			parse = 'decode'..name..'_', max = 'decode'..name..'Max_'}
 	end
 
-	-- xs:boolean -> bool
-	local cpp_bool = {
-		type = 'cpp_type',
-		cppType = function() return 'bool' end,
-		numeric = false,
-		marshal = function(obj) return '('..obj..' ? "true" : "false")' end,
-		parseExpr = function(src)
-			return '('..src..' == "true" || '..src..' == "1")'
-		end,
-		parse = function(src, obj)
-			return obj..' = ('..src..' == "true" || '..src..' == "1");\n'
-		end,
-		defaultExpr = function(v)
-			return (v == 'true' or v == '1') and 'true' or 'false'
-		end,
-		test = {
-			assign = function() return tostring(math.random(0, 1) == 1) end,
-			assert = function(a, b)
-				return '\tif ('..a..' != '..b..') throw std::runtime_error('
-					..'"mismatch");\n'
-			end,
-		},
-	}
-
-	-- xs:base64Binary -> std::vector<uint8_t>, encoded via libb64
-	local cpp_base64 = {
-		type = 'cpp_type',
-		cppType = function() return 'std::vector<uint8_t>' end,
-		numeric = false,
-		marshal = function(obj) return 'xml_b64Encode('..obj..')' end,
-		parseExpr = function(src) return 'xml_b64Decode('..src..')' end,
-		parse = function(src, obj)
-			return obj..' = xml_b64Decode('..src..');\n'
-		end,
-		defaultExpr = function(v) return 'xml_b64Decode('..cppStr(v)..')' end,
-		test = {
-			assign = function()
-				local str = string.format('%X%X', math.random(0, 65535),
-					math.random(0, 65535))
-				local bytes = {}
-				for i = 1, #str do
-					bytes[#bytes + 1] = string.byte(str, i)
-				end
-				return '{'..table.concat(bytes, ',')..'}'
-			end,
-			assert = function(a, b)
-				return '\tif ('..a..' != '..b..') throw std::runtime_error('
-					..'"mismatch");\n'
-			end,
-		},
-	}
-
-	-- xs:hexBinary -> std::vector<uint8_t>, hex-encoded inline
-	local cpp_hex = {
-		type = 'cpp_type',
-		cppType = function() return 'std::vector<uint8_t>' end,
-		numeric = false,
-		marshal = function(obj) return 'xml_hexEncode('..obj..')' end,
-		parseExpr = function(src) return 'xml_hexDecode('..src..')' end,
-		parse = function(src, obj)
-			return obj..' = xml_hexDecode('..src..');\n'
-		end,
-		defaultExpr = function(v) return 'xml_hexDecode('..cppStr(v)..')' end,
-		test = cpp_base64.test,
-	}
-
-	-- list(T) -> std::vector<T>, space-separated text. Encode/decode are
-	-- self-contained lambdas that delegate to the base descriptor's
-	-- marshal/parse, so any scalar base (string, numeric, base64/hex) works.
-	cpp_list = {}
-	function cpp_list:new(base)
-		local vecT = 'std::vector<'..base.cppType()..'>'
-		return {
-			type = 'cpp_list',
-			numeric = false,
-			cppType = function() return vecT end,
-			baseType = function() return base end,
-			marshal = function(obj)
-				return '([&]{ std::string _s; for (std::size_t _i = 0; _i < '
-					..obj..'.size(); ++_i) { if (_i) _s += " "; _s += '
-					..base.marshal(obj..'[_i]')..'; } return _s; }())'
-			end,
-			parse = function(src, obj)
-				return obj..'.clear();\n'
-					..'\t{ std::size_t _i = 0; const std::string& _t = '..src
-					..'; while (_i < _t.size()) {\n'
-					..'\t\twhile (_i < _t.size() && std::isspace((unsigned char)'
-					..'_t[_i])) ++_i;\n'
-					..'\t\tstd::size_t _j = _i;\n'
-					..'\t\twhile (_j < _t.size() && !std::isspace((unsigned char)'
-					..'_t[_j])) ++_j;\n'
-					..'\t\tif (_j > _i) { '..base.cppType()..' _e{}; std::string '
-					..'_tok = _t.substr(_i, _j - _i); '
-					..base.parse('_tok', '_e')..' '..obj..'.push_back(_e); }\n'
-					..'\t\t_i = _j;\n\t} }\n'
-			end,
-			-- whitespace-separated default -> braced init of base literals
-			defaultExpr = function(v)
-				local parts = {}
-				for tok in v:gmatch('%S+') do
-					parts[#parts + 1] = base.defaultExpr(tok)
-				end
-				return '{'..table.concat(parts, ', ')..'}'
-			end,
-			test = {
-				assign = function()
-					return '{'..base.test.assign()..','
-						..base.test.assign()..'}'
-				end,
-				assert = function(a, b)
-					return '\tif ('..a..' != '..b..') throw '
-						..'std::runtime_error("mismatch");\n'
-				end,
-			},
-		}
-	end
-
-	local cpp_str = makeStr()
-	local cpp_int8 = makeNum('int8_t', 's')
-	local cpp_int16 = makeNum('int16_t', 's')
-	local cpp_int32 = makeNum('int32_t', 's')
-	local cpp_int64 = makeNum('int64_t', 's')
-	local cpp_uint8 = makeNum('uint8_t', 'u')
-	local cpp_uint16 = makeNum('uint16_t', 'u')
-	local cpp_uint32 = makeNum('uint32_t', 'u')
-	local cpp_uint64 = makeNum('uint64_t', 'u')
-	local cpp_float = makeNum('float', 'f', 'std::stof')
-	local cpp_double = makeNum('double', 'f', 'std::stod')
-	local cpp_ldouble = makeNum('long double', 'f', 'std::stold')
+	local cpp_int8 = makeInt(8, true, '"%hhd"', 'std::strtol', 'long')
+	local cpp_int16 = makeInt(16, true, '"%hd"', 'std::strtol', 'long')
+	local cpp_int32 = makeInt(32, true, '"%d"', 'std::strtol', 'long')
+	local cpp_int64 = makeInt(64, true, '"%" PRId64', 'std::strtoll', 'long long')
+	local cpp_uint8 = makeInt(8, false, '"%hhu"', 'std::strtoul', 'unsigned long')
+	local cpp_uint16 = makeInt(16, false, '"%hu"', 'std::strtoul', 'unsigned long')
+	local cpp_uint32 = makeInt(32, false, '"%u"', 'std::strtoul', 'unsigned long')
+	local cpp_uint64 = makeInt(64, false, '"%" PRIu64', 'std::strtoull',
+		'unsigned long long')
+	local cpp_float = makeFloat('float', 'Float', '"%.9g"',
+		'static_cast<float>(std::atof(s))')
+	local cpp_double = makeFloat('double', 'Double', '"%.17g"', 'std::atof(s)')
+	local cpp_ldouble = makeFloat('long double', 'LongDouble', '"%.21Lg"',
+		'std::strtold(s, nullptr)')
+	local cpp_base64 = makeBin('Base64')
+	local cpp_hex = makeBin('Hex')
+	-- the numeric descriptors, in the order their helpers are emitted
+	cpp_numberTypes = {cpp_uint8, cpp_uint16, cpp_uint32, cpp_uint64, cpp_int8,
+		cpp_int16, cpp_int32, cpp_int64, cpp_float, cpp_double, cpp_ldouble}
 
 	cpp_type_info = {
 		['anySimpleType']		= cpp_str,
@@ -288,7 +118,7 @@
 		['unsignedInt']			= cpp_uint32,
 		['unsignedShort']		= cpp_uint16,
 		['unsignedByte']		= cpp_uint8,
-		['negativeInteger']		= cpp_int8,
+		['negativeInteger']		= cpp_int64,
 		['double']				= cpp_double,
 		['float']				= cpp_float,
 		['precisionDecimal']	= cpp_ldouble,
@@ -298,28 +128,23 @@
 		['hexBinary']			= cpp_hex,
 	}
 
-	-- list(T) entries: snapshot the scalar names first (mutating cpp_type_info
-	-- while iterating it is undefined in Lua), then add one list per scalar.
-	local scalarNames = {}
-	table.map(cpp_type_info, function(name, _) scalarNames[#scalarNames + 1] = name end)
-	table.map(scalarNames, function(_, name)
-		cpp_type_info['list('..name..')'] = cpp_list:new(cpp_type_info[name])
-	end)
-
-	-- D2b narrowing: pick the narrowest fixed-width int for a known facet range.
+	-- narrowest fixed-width int for a known facet range
 	local cpp_narrowMap = {
 		['8|true'] = cpp_int8,   ['16|true'] = cpp_int16,
 		['32|true'] = cpp_int32, ['64|true'] = cpp_int64,
 		['8|false'] = cpp_uint8, ['16|false'] = cpp_uint16,
 		['32|false'] = cpp_uint32, ['64|false'] = cpp_uint64,
 	}
-	local cpp_intTypes = {
-		[cpp_int8]=true, [cpp_int16]=true, [cpp_int32]=true, [cpp_int64]=true,
-		[cpp_uint8]=true, [cpp_uint16]=true, [cpp_uint32]=true,
-		[cpp_uint64]=true,
-	}
-	function cpp_narrowCType(xsdType, facets)
-		return facets_narrowType(cpp_type_info[xsdType], facets,
+	local cpp_intTypes = {}
+	table.map(cpp_narrowMap, function(_, t) cpp_intTypes[t] = true end)
+
+	-- Descriptor of an XSD type; a type the map does not know is text
+	function cpp_typeOf(xsdType, facets)
+		local item = xsdType:match('^list%((.+)%)$')
+		if item then
+			return {kind = 'list', base = cpp_type_info[item] or cpp_str}
+		end
+		return facets_narrowType(cpp_type_info[xsdType] or cpp_str, facets,
 			cpp_narrowMap, cpp_intTypes)
 	end
 ]

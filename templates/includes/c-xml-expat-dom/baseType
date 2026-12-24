@@ -32,17 +32,17 @@ end
 -- Inline-scalar declarations: unmarshal returns the slot (void *), marshal and
 -- destroy take it. Keeps the generic dispatch macros free of typedef casts.
 function baseType:dclrScalarUnmarshal()
-   return ("static void * %s_unmarshal_(const char *, const xml_typeFactory *);\n")
+   return ("static void * %s_unmarshal_(const char *, const "..cns.."_typeFactory *);\n")
       :format(self:typeName())
 end
 
 function baseType:dclrScalarMarshal()
-   return ("static void %s_marshal_(void *, char **, const xml_typeFactory *);\n")
+   return ("static void %s_marshal_(void *, char **, const "..cns.."_typeFactory *);\n")
       :format(self:typeName())
 end
 
 function baseType:dclrScalarDestroy()
-   return ("static void %s_destroy_(void *, const xml_typeFactory *);\n")
+   return ("static void %s_destroy_(void *, const "..cns.."_typeFactory *);\n")
       :format(self:typeName())
 end
 
@@ -50,10 +50,10 @@ end
 -- via `parseExpr` (a C expression over `pVal`), then stash it in the slot.
 function baseType:defScalarUnmarshal(parseExpr)
    out = stringBuffer:new()
-   out:append(("static void *\n%s_unmarshal_(const char * pVal, const xml_typeFactory * pFactory) {\n")
+   out:append(("static void *\n%s_unmarshal_(const char * pVal, const "..cns.."_typeFactory * pFactory) {\n")
       :format(self:typeName()))
    out:append("  void * slot;\n")
-   out:append(("  XML_SCALAR_ENCODE_(%s, slot, %s, pFactory);\n"):format(
+   out:append(("  "..CNS.."_SCALAR_ENCODE_(%s, slot, %s, pFactory);\n"):format(
       self:cType(), parseExpr))
    out:append("  return slot;\n")
    out:append("}\n")
@@ -64,10 +64,10 @@ end
 -- renders the type-specific serialization (snprintf / literal append).
 function baseType:defScalarMarshal(emit)
    out = stringBuffer:new()
-   out:append(("static void\n%s_marshal_(void * slot, char ** ppOut, const xml_typeFactory * pFactory) {\n")
+   out:append(("static void\n%s_marshal_(void * slot, char ** ppOut, const "..cns.."_typeFactory * pFactory) {\n")
       :format(self:typeName()))
    out:append(("  %s val;\n"):format(self:cType()))
-   out:append(("  XML_SCALAR_LOAD_(%s, val, slot);\n"):format(self:cType()))
+   out:append(("  "..CNS.."_SCALAR_LOAD_(%s, val, slot);\n"):format(self:cType()))
    out:append(emit("val"))
    out:append("}\n")
    return out:str()
@@ -78,9 +78,9 @@ end
 -- time, so one body is correct on both 32- and 64-bit targets.
 function baseType:defScalarDestroy()
    out = stringBuffer:new()
-   out:append(("static void\n%s_destroy_(void * slot, const xml_typeFactory * pFactory) {\n")
+   out:append(("static void\n%s_destroy_(void * slot, const "..cns.."_typeFactory * pFactory) {\n")
       :format(self:typeName()))
-   out:append(("  XML_SCALAR_FREE_(%s, slot, pFactory);\n"):format(self:cType()))
+   out:append(("  "..CNS.."_SCALAR_FREE_(%s, slot, pFactory);\n"):format(self:cType()))
    out:append("}\n")
    return out:str()
 end
@@ -90,7 +90,7 @@ function baseType:getTypeFactory()
 end
 
 function baseType:typeName()
-   return ("xml_%s"):format(self._typedef.struct)
+   return cname(self._typedef.struct)
 end
 
 function baseType:typeEnum()
@@ -107,21 +107,21 @@ end
 
 function baseType:dclrMarshal()
    if self:inlineScalar() then return self:dclrScalarMarshal() end
-   return ("static void %s_marshal_(const %s, char **, const xml_typeFactory *);\n"):format(
+   return ("static void %s_marshal_(const %s, char **, const "..cns.."_typeFactory *);\n"):format(
       self:typeName(), self:typeName())
 end
 
 function baseType:dclrUnmarshal()
    if self:inlineScalar() then return self:dclrScalarUnmarshal() end
    return (
-      "static %s %s_unmarshal_(const char *, const xml_typeFactory *);\n"
+      "static %s %s_unmarshal_(const char *, const "..cns.."_typeFactory *);\n"
    ):format(
       self:typeName(), self:typeName())
 end
 
 function baseType:dclrDestroy()
    if self:inlineScalar() then return self:dclrScalarDestroy() end
-   return ("static %s %s_destroy_(%s, const xml_typeFactory *);\n"):format(
+   return ("static %s %s_destroy_(%s, const "..cns.."_typeFactory *);\n"):format(
       self:typeName(), self:typeName(), self:typeName())
 end
 

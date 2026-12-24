@@ -18,14 +18,7 @@
 #define TEMPLATES_DIR "templates"
 #endif
 
-namespace {
-	struct CommandResult {
-		bool launched;
-		int exitCode;
-		std::string output;
-	};
-
-	/* Run `cmd` in `workdir`, capturing combined stdout+stderr. */
+namespace xsdtest {
 	CommandResult runCommand(const std::string& cmd,
 	                         const std::string& workdir) {
 		std::string full = "cd '" + workdir + "' && " + cmd + " 2>&1";
@@ -42,6 +35,27 @@ namespace {
 		res.exitCode = (status == -1) ? -1 : WEXITSTATUS(status);
 		return res;
 	}
+
+	void writeFile(const std::string& path, const std::string& content) {
+		std::ofstream ofs(path.c_str(), std::ios::binary);
+		ofs.write(content.data(),
+		          static_cast<std::streamsize>(content.size()));
+	}
+
+	std::string makeTempDir(const std::string& tag) {
+		std::string tmpl = "/tmp/xsdb-rt-" + tag + "-XXXXXX";
+		std::vector<char> buf(tmpl.begin(), tmpl.end());
+		buf.push_back('\0');
+		const char* dir = mkdtemp(&buf[0]);
+		return dir ? std::string(dir) : std::string();
+	}
+}
+
+namespace {
+	using xsdtest::CommandResult;
+	using xsdtest::runCommand;
+	using xsdtest::writeFile;
+	using xsdtest::makeTempDir;
 
 	/* A -I flag for `dir`, or empty if `dir` is. An empty dir would emit a
 	 * bare `-I` (the quotes collapse in the shell), which then swallows the
@@ -70,26 +84,13 @@ namespace {
 		return out;
 	}
 
-	void writeFile(const std::string& path, const std::string& content) {
-		std::ofstream ofs(path.c_str(), std::ios::binary);
-		ofs.write(content.data(),
-		          static_cast<std::streamsize>(content.size()));
-	}
-
-	std::string makeTempDir(const std::string& tag) {
-		std::string tmpl = "/tmp/xsdb-rt-" + tag + "-XXXXXX";
-		std::vector<char> buf(tmpl.begin(), tmpl.end());
-		buf.push_back('\0');
-		const char* dir = mkdtemp(&buf[0]);
-		return dir ? std::string(dir) : std::string();
-	}
-
 	/* Emit + split a multi-file C/C++ binding and self-checking driver, compile
 	 * (libb64 + one extra lib) and run. `compiler`/`std` select the toolchain
 	 * (C_COMPILER/-std=c11 vs CXX_COMPILER/-std=c++11); `srcExt` is the split
 	 * source extension (".c"/".cpp"); `srcPrefix` is the generated source's
 	 * filename prefix (e.g. "xml_" / "json_"); `extraInclude`/`extraLink` are
-	 * the -I dir and link flags for the marshalling library. */
+	 * the -I dir and link flags for the marshalling library; `templateArgs`
+	 * go to both templates. */
 	::testing::AssertionResult ccRoundtripImpl(const std::string& xsdPath,
 	                                           const std::string& bindingTmpl,
 	                                           const std::string& driverTmpl,
@@ -98,7 +99,10 @@ namespace {
 	                                           const std::string& srcExt,
 	                                           const std::string& srcPrefix,
 	                                           const std::string& extraInclude,
-	                                           const std::string& extraLink) {
+	                                           const std::string& extraLink,
+	                                           const std::vector<std::string>&
+	                                               templateArgs =
+	                                               std::vector<std::string>()) {
 		const std::string base = xsdtest::baseName(xsdPath);
 		const std::string dir = xsdtest::baseName(xsdPath).empty()
 			? std::string() : makeTempDir(base);
@@ -106,9 +110,9 @@ namespace {
 			return ::testing::AssertionFailure() << "could not create tempdir";
 		try {
 			std::string binding = xsdtest::generate(
-				TEMPLATES_DIR "/" + bindingTmpl, xsdPath);
+				TEMPLATES_DIR "/" + bindingTmpl, xsdPath, templateArgs);
 			std::string driver = xsdtest::generate(
-				TEMPLATES_DIR "/" + driverTmpl, xsdPath);
+				TEMPLATES_DIR "/" + driverTmpl, xsdPath, templateArgs);
 			XsdTools::SplitMarkedFiles(binding, dir);
 			writeFile(dir + "/" + base + "-bin" + srcExt, driver);
 		} catch (std::exception& e) {
@@ -167,10 +171,16 @@ namespace xsdtest {
 	}
 
 	std::string generate(const std::string& templatePath,
-	                     const std::string& xsdPath) {
+	                     const std::string& xsdPath,
+	                     const std::vector<std::string>& templateArgs) {
 		std::ostringstream oss;
-		XsdTools::Generate(templatePath, xsdPath, oss);
+		XsdTools::Generate(templatePath, xsdPath, oss, templateArgs);
 		return oss.str();
+	}
+
+	std::string generate(const std::string& templatePath,
+	                     const std::string& xsdPath) {
+		return generate(templatePath, xsdPath, std::vector<std::string>());
 	}
 
 	/* Generate the binding (named <base>.py for `import <base>`) + driver,
@@ -209,14 +219,11 @@ namespace xsdtest {
 	}
 
 	::testing::AssertionResult cExpatRoundtrip(const std::string& xsdPath) {
-		return cRoundtripImpl(xsdPath, "c-xml-expat", "c-xml-expat-test",
-		                      "xml_", EXPAT_INCLUDE_DIR, EXPAT_LINK);
+		return expatRoundtrip("c-xml-expat", xsdPath);
 	}
 
 	::testing::AssertionResult cExpatDomRoundtrip(const std::string& xsdPath) {
-		return cRoundtripImpl(xsdPath, "c-xml-expat-dom",
-		                      "c-xml-expat-dom-test",
-		                      "xml_", EXPAT_INCLUDE_DIR, EXPAT_LINK);
+		return expatRoundtrip("c-xml-expat-dom", xsdPath);
 	}
 
 	::testing::AssertionResult cJsonRoundtrip(const std::string& xsdPath) {
@@ -226,9 +233,74 @@ namespace xsdtest {
 	}
 
 	::testing::AssertionResult cppXmlRoundtrip(const std::string& xsdPath) {
-		return ccRoundtripImpl(xsdPath, "cpp-xml-expat", "cpp-xml-expat-test",
-		                       CXX_COMPILER, "-std=c++11", ".cpp",
-		                       "xml_", EXPAT_INCLUDE_DIR, EXPAT_LINK);
+		return expatRoundtrip("cpp-xml-expat", xsdPath);
+	}
+
+	static bool isCxxTarget(const std::string& target) {
+		return 0 == target.compare(0, 4, "cpp-");
+	}
+
+	static const char* expatCompiler(const std::string& target) {
+		return isCxxTarget(target) ? CXX_COMPILER : C_COMPILER;
+	}
+
+	/* the C++ target must stay warning-free at -pedantic */
+	static const char* expatStd(const std::string& target) {
+		return isCxxTarget(target) ? "-std=c++11 -pedantic -Werror"
+		                           : "-std=c11";
+	}
+
+	std::vector<std::string> emitExpatBinding(
+			const std::string& target, const std::string& xsdPath,
+			const std::string& dir,
+			const std::vector<std::string>& templateArgs) {
+		const std::string ext = isCxxTarget(target) ? ".cpp" : ".c";
+		const std::vector<std::string> files = XsdTools::SplitMarkedFiles(
+			generate(TEMPLATES_DIR "/" + target, xsdPath, templateArgs), dir);
+		std::vector<std::string> sources;
+		for (size_t i = 0; i < files.size(); ++i) {
+			const std::string& f = files[i];
+			if (f.size() > ext.size() &&
+			    0 == f.compare(f.size() - ext.size(), ext.size(), ext))
+				sources.push_back(f);
+		}
+		return sources;
+	}
+
+	CommandResult compileExpat(const std::string& target,
+	                           const std::string& dir,
+	                           const std::vector<std::string>& sources,
+	                           const std::string& out,
+	                           const std::string& extraFlags) {
+		std::ostringstream cc;
+		cc << expatCompiler(target) << " " << expatStd(target)
+		   << " " << extraFlags
+		   << includeFlag(dir)
+		   << includeFlags(LIBB64_INCLUDE_DIR)
+		   << includeFlags(EXPAT_INCLUDE_DIR);
+		for (size_t i = 0; i < sources.size(); ++i)
+			cc << " '" << sources[i] << "'";
+		if (out.empty())
+			cc << " -fsyntax-only";
+		else
+			cc << " '" << LIBB64_ARCHIVE << "' " << EXPAT_LINK
+			   << " -o '" << out << "'";
+		return runCommand(cc.str(), dir);
+	}
+
+	::testing::AssertionResult expatRoundtrip(
+			const std::string& target, const std::string& xsdPath,
+			const std::vector<std::string>& templateArgs,
+			const std::string& extraFlags) {
+		std::string prefix = "xml_";
+		for (size_t i = 0; i + 1 < templateArgs.size(); i += 2)
+			if (templateArgs[i] == "-cnamespace")
+				prefix = templateArgs[i + 1] + "_";
+		return ccRoundtripImpl(xsdPath, target, target + "-test",
+		                       expatCompiler(target),
+		                       std::string(expatStd(target)) + " " + extraFlags,
+		                       isCxxTarget(target) ? ".cpp" : ".c", prefix,
+		                       EXPAT_INCLUDE_DIR, EXPAT_LINK, templateArgs);
 	}
 
 	::testing::AssertionResult cppJsonRoundtrip(const std::string& xsdPath) {
@@ -408,7 +480,7 @@ namespace {
 			"static void* rc(struct xml_marshaller* m, void* p, size_t s)"
 			"{(void)m;return realloc(p,s);}\n"
 			"static void cb(struct xml_marshaller* m, const xml_" + elem +
-			"* o, uint32_t pa){(void)m;(void)o;(void)pa;}\n"
+			"* o, xml_ElementId pa){(void)m;(void)o;(void)pa;}\n"
 			"int main(void){\n"
 			"  xml_marshaller m = { .realloc = rc, .unmarshal_" + elem + " = cb };\n"
 			"  const char* x = \"" + invalidXml + "\";\n"

@@ -12,7 +12,7 @@ function byte:new(typeFactory, typedef)
 end
 
 function byte:typeName()
-   return ("xml_byte")
+   return cname("byte")
 end
 
 function byte:inlineScalar()

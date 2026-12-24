@@ -12,7 +12,7 @@ function unsignedInt:new(typeFactory, typedef)
 end
 
 function unsignedInt:typeName()
-   return ("xml_unsignedInt")
+   return cname("unsignedInt")
 end
 
 function unsignedInt:inlineScalar()

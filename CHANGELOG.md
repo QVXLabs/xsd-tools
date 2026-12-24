@@ -6,6 +6,49 @@ All notable changes to xsd-tools are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Breaking — `cpp-xml-expat` redesigned** (C++11, no exceptions required; see
+  "Migrating from 0.2.x" in `docs/templates/cpp-xml-expat.md`):
+  - `Marshaller` only writes; parsing moved to a new `Unmarshaller` whose hooks
+    are `on_<name>(const <name>* obj, ElementId parent)`. The element is valid
+    only during the hook.
+  - Marshalling goes through typed scopes: `marshalBegin()` returns
+    `Marshaller::Document`, and each `marshal_<child>` exists only on the scope
+    of its parent, so a misplaced element no longer compiles. The flat
+    `marshal_<name>` members are gone.
+  - Elements are plain classes with `const char*` / pointer-plus-count members
+    and a constructor taking the attributes; optional attributes are `const T*`
+    (NULL when absent). `setContent` exists only on elements with text content.
+  - All memory — elements, buffers and expat — comes from the `Factory`, which
+    takes a `realloc`-style function pointer and context.
+  - Errors are reported by value (`unmarshal` returns `bool`; `error()`,
+    `errorMessage()`); nothing throws, and the binding builds with
+    `-fno-exceptions`.
+- **Breaking — `c-xml-expat`:** the root marshal scope is always
+  `xml_marshal_document` (was named after the schema file); optional scalar
+  attributes without a `default`/`fixed` are `const T*` pointers that are NULL
+  when absent and omitted when marshalled; `eid_` and the callbacks' `parent`
+  are the new `xml_ElementId` enum.
+- **Breaking — stricter parsing in `c-xml-expat`, `c-xml-expat-dom` and
+  `cpp-xml-expat`:** elements and attributes match on namespace URI + local
+  name and on their parent, so a name in the wrong namespace or place is no
+  longer accepted; non-whitespace text in an element without text content is
+  rejected. Element and attribute dispatch is by hash without a confirming
+  string compare (see the aliasing note in each target's page).
+- An element named `document`/`Document` (or another name the binding uses
+  itself) gets a `_1` suffix in `c-xml-expat` and `cpp-xml-expat`.
+
+### Added
+- **`-cnamespace <ns>`** on `c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`
+  and their `-test` drivers: replaces the default `xml` identifier prefix / C++
+  namespace (and file-name prefix), so several bindings link into one program.
+- **`ElementId` enum** in `c-xml-expat` (`xml_ElementId`, `XML_ELMID_<name>`)
+  and `cpp-xml-expat` (`xml::ElementId`, `ELMID_<name>`): the `parent` of an
+  unmarshal callback, with `ELMID_document` for the document root.
+- **Generated-code license exception** (`LICENSE-EXCEPTION.txt`): the output of
+  xsd-tools is not covered by the GPL and may be used in any project,
+  commercial or non-commercial. The tool itself remains GPLv3-or-later.
+
 ### Security
 - Generated XML marshallers now escape string content and attribute values, and
   enumeration/`default`/`fixed` values embedded in generated source (C, C++,
@@ -29,6 +72,15 @@ All notable changes to xsd-tools are documented here. The format is based on
     strings, uninitialized-slot free (`c-xml-expat` lists).
   - Python `xs:list`/base64/hex attribute `SyntaxError`s; Java `gYearMonth`,
     unbounded `xs:boolean`, and a child-element `NullPointerException`.
+- **expat targets (`c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`):**
+  - `c-xml-expat` declared the namespaces on only one global element; every
+    global element can now be the document root.
+  - An absent optional scalar attribute no longer round-trips as `="0"`.
+  - Schemas spanning several namespaces (`xs:import`) emit one prefix per
+    namespace and keep same-named elements from different namespaces apart
+    instead of merging them.
+  - `fixed` attribute values are preset on unmarshal like `default` values.
+  - The `c-xml-expat-dom` header includes `<stddef.h>` and is self-contained.
 - **Parser/processing:** `xs:all` processes every member; a `ref` element keeps
   its own `minOccurs`/`maxOccurs`; derived facets override base ones and bounds
   are not rounded; `isTypeRelated` direction fixed, so valid substitution groups

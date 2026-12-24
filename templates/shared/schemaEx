@@ -58,10 +58,13 @@
 	-- reserved identifiers/language keywords the target wants kept clear.
 	-- Type identifiers are globally unique over schema.types; attribute
 	-- identifiers are unique within their owning type's field namespace.
-	local function assignIdents(keywords)
+	-- `typeOnly` (optional) reserves further names for type identifiers alone
+	-- (a target's framework types), leaving attributes of that name untouched.
+	local function assignIdents(keywords, typeOnly)
 		keywords = keywords or {}
 		local typeReserved = {}
 		for kw in pairs(keywords) do typeReserved[kw] = true end
+		for kw in pairs(typeOnly or {}) do typeReserved[kw] = true end
 		local typeKeys = sortedKeys(schema.types)
 		for _, k in ipairs(typeKeys) do
 			schema.types[k].ident = sanitizeIdent(k, typeReserved)
@@ -77,8 +80,8 @@
 		return schema
 	end
 	-- add function to schema table
-	schema.c_safeNames = function(keywords)
-		return assignIdents(keywords)
+	schema.c_safeNames = function(keywords, typeOnly)
+		return assignIdents(keywords, typeOnly)
 	end
 	schema.python_safeNames = function(keywords)
 		return assignIdents(keywords)

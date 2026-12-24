@@ -20,6 +20,12 @@ include 'includes/c-xml-expat-dom/float'
 include 'includes/c-xml-expat-dom/double'
 include 'includes/c-xml-expat-dom/typename_pass'
 
+if __CMD_ARGS__["-h"] then
+   dbgPrint("Optional arguments for c-xml-expat-dom template")
+   dbgPrint(CNAMESPACE_HELP)
+   os.exit()
+end
+
 ctypes = types:new({
     ['anySimpleType']     = cstring,
     ['anyAtomicType']     = cstring,
@@ -81,11 +87,13 @@ function isElementType(ctype)
    return getmetatable(ctype) == complexType
 end
 
--- verifies if a type's content is a simple type of mixed type
+-- verifies if a type's content is a simple type of mixed type; an empty
+-- complex child (e.g. a recursion stub) looks simple but is its own element
 function getSimpleTypeContent(typedef)
    return table.find(typedef.content, 
                      function(elmName, elmTypedef)
                         return isSimpleType(elmTypedef)
+                           and not isElementType(ctypes:getType(elmTypedef))
                      end)
 end
 
@@ -143,17 +151,17 @@ function countXMLTypes(XSDDoc)
 end
 
 -- Set of element names whose sdbm hash collides with another element name.
--- The start/end dispatch keys on the hash; for a colliding name we add a
--- strcmp confirm so distinct names sharing a hash can't misdispatch. Distinct
--- (the common case) => no confirm, byte-identical output.
+-- The start/end dispatch keys on the hash alone; only a colliding name gets a
+-- strcmp to tell the known names apart. An unknown name whose hash equals a
+-- known one therefore aliases to it (accepted caveat, see the docs).
 function collidingElementNames(XSDDoc)
    local byHash, colliding = {}, {}
    topologicalSort(XSDDoc, function(name, ctype)
       if not isElementType(ctype) then return end
-      -- Collisions are over the wire tag (prefixed when qualified), since the
-      -- dispatch hashes it; the colliding set stays keyed by the bare local
-      -- name (how the dispatch looks it up).
-      local wire = c_nsTagName(name, ctype._typedef)
+      -- Collisions are over the parser's name (`uri:local` when qualified),
+      -- since the dispatch hashes it; the colliding set stays keyed by the
+      -- bare local name (how the dispatch looks it up).
+      local wire = c_nsExpatName(name, ctype._typedef)
       local h = sdbm_hash(wire)
       if byHash[h] and byHash[h].wire ~= wire then
          colliding[name] = true
@@ -163,6 +171,15 @@ function collidingElementNames(XSDDoc)
       end
    end)
    return colliding
+end
+
+-- C test that the parser's element name is this element: its sdbm hash, plus
+-- a strcmp only when that hash collides at codegen.
+local function elementNameTest(name, typedef, collisions)
+   local wire = c_nsExpatName(name, typedef)
+   local confirm = collisions[name]
+      and (" && !strcmp(pElmName, \"%s\")"):format(wire) or ""
+   return ("0x%x == elmName%s"):format(sdbm_hash(wire), confirm)
 end
 
 function outputEnum(name, ctype)
@@ -188,9 +205,9 @@ function outputDclrTypeMthds(name, ctype)
    return str:str()
 end
 
-function outputDefTypeMthds(name, ctype, parentName)
+function outputDefTypeMthds(name, ctype)
    local str = stringBuffer:new()
-   str:append(ctype:defMarshal(name, parentName == nil))
+   str:append(ctype:defMarshal(name))
    str:append("/* ------------ */\n")
    str:append(ctype:defUnmarshal(name))
    str:append("/* ------------ */\n")
@@ -203,9 +220,9 @@ function outputXmlDestroy(XSDDoc)
    local str = stringBuffer:new()
    str:append("void\n")
    str:append(
-      "xml_destroy(xml_typelist ** ppDoc, const xml_typeFactory * pFactory) {\n"
+      cns.."_destroy("..cns.."_typelist ** ppDoc, const "..cns.."_typeFactory * pFactory) {\n"
    )
-   str:append("  xml_typelist * pLst = *ppDoc;\n")
+   str:append("  "..cns.."_typelist * pLst = *ppDoc;\n")
    str:append("  for (; pLst->type_; ++pLst) {\n")
    str:append("    switch(pLst->type_) {\n")
    str:append(
@@ -231,7 +248,7 @@ end
 function outputXmlTypelstMrhsll(XSDDoc)
    local str = stringBuffer:new()
    str:append("static void\n")
-   str:append("xml_typelist_marshal_(const xml_typelist * pItr, char **ppOut, const xml_typeFactory * pFactory) {\n")
+   str:append(cns.."_typelist_marshal_(const "..cns.."_typelist * pItr, char **ppOut, const "..cns.."_typeFactory * pFactory) {\n")
    str:append("  for ( ;pItr->type_ ; ++pItr) {\n")
    str:append("    switch(pItr->type_) {\n")
    str:append(
@@ -256,63 +273,46 @@ end
 
 function outputXmlStartElement(XSDDoc)
    local str = stringBuffer:new()
-   local numXmlElements = 0;
    local ifCnt = 0
    str:append("static void\n")
    str:append("startElement_(void * pUserData, const XML_Char * pElmName, const XML_Char ** ppAttribs) {\n")
-   str:append("  xml_context_t_ * pCtx    = (xml_context_t_ *)pUserData;\n")
-   str:append("  xml_typelist   * pTop    = context_topElement_(pCtx);\n")
+   str:append("  "..cns.."_context_t_ * pCtx    = ("..cns.."_context_t_ *)pUserData;\n")
+   str:append("  "..cns.."_typelist   * pTop    = context_topElement_(pCtx);\n")
    str:append("  unsigned         elmName = sdbmHash_(pElmName);\n")
    str:append("  unsigned         parent  = ((pTop) ? pTop->type_ : 0);\n")
    local collisions = collidingElementNames(XSDDoc)
-   str:append("  if (0 == pCtx->unknownElm_) {\n")
    str:append(
       topologicalSort(
      XSDDoc,
      function(name, ctype, parentName, parentCType)
         if not isElementType(ctype) then return end
-        -- Match the wire tag (prefixed when qualified); bare name otherwise.
-        local wire = c_nsTagName(name, ctype._typedef)
-        local elemName = sdbm_hash(wire)
-        -- always strcmp-confirm: the element name is untrusted input, so a hash
-        -- collision must never accept a foreign element in this one's place
-        local confirm = (" && !strcmp(pElmName, \"%s\")"):format(wire)
         local parentEnum = parentName and parentCType:typeEnum() or "0"
-        if ifCnt == 0 then
-           str:append(
-          ("    if (%s == parent && 0x%x == elmName%s) {\n"):format(
-             parentEnum,
-             elemName,
-             confirm)
-           )
-        else
-           str:append(
-          ("    } else if (%s == parent && 0x%x == elmName%s) {\n"):format(
-             parentEnum,
-             elemName,
-             confirm)
-           )
-        end
+        str:append(
+           ("  %sif (%s == parent && %s) {\n"):format(
+          ifCnt == 0 and "" or "} else ",
+          parentEnum,
+          elementNameTest(name, ctype._typedef, collisions))
+        )
         if parentCType and isMixedType(parentCType._typedef) then
-           str:append("      PushMixedContent(pCtx);\n")
+           str:append("    PushMixedContent(pCtx);\n")
         end
         str:append(
-           ("      PushElement(pCtx, %s, %s, ppAttribs);\n"):format(
+           ("    PushElement(pCtx, %s, %s, ppAttribs);\n"):format(
           ctype:typeName(), ctype:typeEnum())
         )
         ifCnt = ifCnt + 1
-        numXmlElements = numXmlElements + 1
      end
       )
    )
-   if 0 < numXmlElements then
-      str:append("    } else {\n")
-      str:append("      pCtx->unknownElm_++;\n")
-      str:append("    }\n")
+   -- strict: a name, namespace or scope the schema does not have is an error
+   local reject = cns.."_reject_(\"unexpected element\", pElmName);\n"
+   if 0 < ifCnt then
+      str:append("  } else {\n")
+      str:append("    "..reject)
+      str:append("  }\n")
+   else
+      str:append("  "..reject)
    end
-   str:append("  } else {\n")
-   str:append("    pCtx->unknownElm_++;\n")
-   str:append("  }\n")
    str:append("}\n")   
    return str:str()
 end
@@ -320,41 +320,26 @@ end
 function outputXmlEndElement(XSDDoc)
    local str = stringBuffer:new()
    local ifCnt = 0
-   local numXmlElements = 0;
    str:append("static void\n")
    str:append("endElement_(void * pUserData, const XML_Char * pElmName) {\n")
-   str:append("  xml_context_t_ * pCtx        = (xml_context_t_ *)pUserData;\n")
+   str:append("  "..cns.."_context_t_ * pCtx        = ("..cns.."_context_t_ *)pUserData;\n")
    str:append("  unsigned         elmName     = sdbmHash_(pElmName);\n")
-   str:append("  xml_typelist   * pTop        = context_topElement_(pCtx);\n")
+   str:append("  "..cns.."_typelist   * pTop        = context_topElement_(pCtx);\n")
    str:append("  const char     * pContentStr = context_contentStr_(pCtx);\n")
    local collisions = collidingElementNames(XSDDoc)
-   str:append("  if (pTop && 0 == pCtx->unknownElm_) {\n")
+   str:append("  if (pTop) {\n")
    str:append(
       topologicalSort(
      XSDDoc,
      function(name, ctype, parentName, parentCType)
         if not isElementType(ctype) then return end
-        -- Match the wire tag (prefixed when qualified); bare name otherwise.
-        local wire = c_nsTagName(name, ctype._typedef)
-        local elemName = sdbm_hash(wire)
-        -- always strcmp-confirm untrusted element names (see startElement_)
-        local confirm = (" && !strcmp(pElmName, \"%s\")"):format(wire)
-        -- handle first if statment which doesn't use an 'else if'
-        if ifCnt == 0 then
-           str:append(
-          ("    if (0x%x == elmName%s && %s == pTop->type_) {\n"):format(
-             elemName,
-             confirm,
+        local nameTest = elementNameTest(name, ctype._typedef, collisions)
+        str:append(
+          ("    %sif (%s && %s == pTop->type_) {\n"):format(
+             ifCnt == 0 and "" or "} else ",
+             nameTest,
              ctype:typeEnum())
-           )
-        else
-           str:append(
-          ("    } else if (0x%x == elmName%s && %s == pTop->type_) {\n"):format(
-             elemName,
-             confirm,
-             ctype:typeEnum())
-           )
-        end
+        )
         -- if simple type as content or is mixed
         local contentTypename, contentTypedef = getSimpleTypeContent(ctype._typedef)
         if contentTypename then
@@ -371,15 +356,12 @@ function outputXmlEndElement(XSDDoc)
              ctype:typeName())
         );
         ifCnt = ifCnt + 1
-        numXmlElements = numXmlElements + 1
      end
       )
    )
-   if 0 < numXmlElements then
+   if 0 < ifCnt then
       str:append("    }\n")
    end
-   str:append("  } else {\n")
-   str:append("    pCtx->unknownElm_--;\n")
    str:append("  }\n")
    str:append("  (void)pContentStr;\n")
    str:append("}\n")
@@ -388,23 +370,35 @@ end
 
 function outputXmlElementContent(XSDDoc)
    local str = stringBuffer:new()
+   local numTextElements = 0
    str:append("static void\n")
    str:append("elementContent_(void * pUserData, const XML_Char * pData, int len) {\n")
-   str:append("  xml_context_t_ * pCtx    = (xml_context_t_ *)pUserData;\n")
-   str:append("  xml_typelist   * pTop    = context_topElement_(pCtx);\n")
-   str:append("  if (pTop && (0 == pCtx->unknownElm_)) {\n")
+   str:append("  "..cns.."_context_t_ * pCtx    = ("..cns.."_context_t_ *)pUserData;\n")
+   str:append("  "..cns.."_typelist   * pTop    = context_topElement_(pCtx);\n")
+   str:append("  if (pTop) {\n")
    str:append("    switch(pTop->type_) {\n")   
    str:append(
       topologicalSort(
                       XSDDoc,
                       function(name, ctype, parentName, parentCType)
-                         if not isElementType(ctype) then return end
-                            local elemName = sdbm_hash(name)
-                            str:append(("    case %s:\n"):format(ctype:typeEnum()))
+                         -- only an element with simple or mixed content takes text
+                         if not isElementType(ctype)
+                               or not getSimpleTypeContent(ctype._typedef) then
+                            return
                          end
+                         str:append(("    case %s:\n"):format(ctype:typeEnum()))
+                         numTextElements = numTextElements + 1
+                      end
                       )
    )
-   str:append("      content_addContentStr_(pCtx, pData, len);\n")
+   if 0 < numTextElements then
+      str:append("      content_addContentStr_(pCtx, pData, len);\n")
+      str:append("      break;\n")
+   end
+   str:append("    default:\n")
+   str:append("      /* no text content: only whitespace may sit between the children */\n")
+   str:append("      for (; len && isspace((unsigned char)pData[len - 1]); --len) {}\n")
+   str:append("      if (len) "..cns.."_reject_(\"stray text\", \"element without text content\");\n")
    str:append("      break;\n")
    str:append("    }\n")
    str:append("  }\n")
@@ -412,14 +406,15 @@ function outputXmlElementContent(XSDDoc)
    return str:str()
 end
 
-schema = structNamePass(schema)
+schema = structNamePass(c_nsQualifyGlobals(schema))
 str = stringBuffer:new()
 ]
 
 /* command to split output: csplit - '/\/\* FILE: /' {*} */
-/* FILE: xml_[@lua return schemaNameStripped()].h */
-#ifndef XML_[@lua return schemaNameStripped():upper()]_H
-#define XML_[@lua return schemaNameStripped():upper()]_H
+/* FILE: [@lua return cns]_[@lua return schemaNameStripped()].h */
+#ifndef [@lua return CNS]_[@lua return schemaNameStripped():upper()]_H
+#define [@lua return CNS]_[@lua return schemaNameStripped():upper()]_H
+#include <stddef.h>
 #include <stdint.h>
 /* ------------ */
 /* This file is auto generated by xsdb. */
@@ -436,20 +431,20 @@ return str:str()
 typedef struct {
   unsigned	type_;
   void *	pData_;
-} xml_typelist;
+} [@lua return cns]_typelist;
 /* ------------ */
 [@lua return topologicalSort(schema, outputTypedef)
-]typedef struct xml_typeFactory {
-  void * (*xml_realloc)(const struct xml_typeFactory *, void*, size_t, const char *, const unsigned);
+]typedef struct [@lua return cns]_typeFactory {
+  void * (*[@lua return cns]_realloc)(const struct [@lua return cns]_typeFactory *, void*, size_t, const char *, const unsigned);
 [@lua return topologicalSort(schema, outputFactoryMethods)]
-} xml_typeFactory;
+} [@lua return cns]_typeFactory;
 /* ------------ */
-xml_typelist * xml_unmarshal(const char * pBuf, size_t size, const xml_typeFactory *);
-char * xml_marshal(const xml_typelist * pDoc, const xml_typeFactory * pFactory);
-void xml_destroy(xml_typelist ** ppDoc, const xml_typeFactory *);
+[@lua return cns]_typelist * [@lua return cns]_unmarshal(const char * pBuf, size_t size, const [@lua return cns]_typeFactory *);
+char * [@lua return cns]_marshal(const [@lua return cns]_typelist * pDoc, const [@lua return cns]_typeFactory * pFactory);
+void [@lua return cns]_destroy([@lua return cns]_typelist ** ppDoc, const [@lua return cns]_typeFactory *);
 /* ------------ */
-#endif /* XML_[@lua return schemaNameStripped():upper()]_H */
-/* FILE: xml_[@lua return schemaNameStripped()].c */
+#endif /* [@lua return CNS]_[@lua return schemaNameStripped():upper()]_H */
+/* FILE: [@lua return cns]_[@lua return schemaNameStripped()].c */
 #include <stdint.h>
 #include <inttypes.h>
 #include <ctype.h>
@@ -461,7 +456,7 @@ void xml_destroy(xml_typelist ** ppDoc, const xml_typeFactory *);
 #include "b64/cencode.h"
 #include "b64/cdecode.h"
 #include "b64/alloc.h"
-#include "xml_[@lua return schemaNameStripped()].h"
+#include "[@lua return cns]_[@lua return schemaNameStripped()].h"
 /* ------------ */
 #define FactoryMthdName_(T, F) T##F
 #define MarshalMthdName_(T, S, B, F) T##_marshal_(S, B, F)
@@ -469,7 +464,7 @@ void xml_destroy(xml_typelist ** ppDoc, const xml_typeFactory *);
 #define DestroyMthdName_(T, D, F) T##_destroy_((T)D, F)
 /* Factory Helpers */
 #define ReallocateMemory(F, P, S) \
-  (F && F->xml_realloc) ? F->xml_realloc(F, P, S, __FILE__, __LINE__) : realloc(P, S)
+  (F && F->[@lua return cns]_realloc) ? F->[@lua return cns]_realloc(F, P, S, __FILE__, __LINE__) : realloc(P, S)
 #define AllocateElement(T, F)		   \
   (F && F->FactoryMthdName_(T, Allocator)) \
   ? F->FactoryMthdName_(T, Allocator)(F) : alloc_(sizeof(struct T), F)
@@ -496,15 +491,15 @@ void xml_destroy(xml_typelist ** ppDoc, const xml_typeFactory *);
 #define DestroyScalar(T, D, F) T##_destroy_(D, F)
 #define DestroyAttribute(T, A, F) DestroyMthdName_(T, A, F)
 /* Inline-or-heap scalar slot. A scalar whose size fits in a pointer is stored
-   directly in xml_typelist.pData_ (no per-scalar malloc); a wider scalar (e.g.
+   directly in [@lua return cns]_typelist.pData_ (no per-scalar malloc); a wider scalar (e.g.
    64-bit on a 32-bit target) falls back to heap with the slot holding the
    pointer. sizeof folds the choice at compile time, so one body is correct on
    both word sizes. */
-#define XML_SCALAR_FITS_(ctype) (sizeof(ctype) <= sizeof(void *))
-#define XML_SCALAR_ENCODE_(ctype, slot, val, F)		\
+#define [@lua return CNS]_SCALAR_FITS_(ctype) (sizeof(ctype) <= sizeof(void *))
+#define [@lua return CNS]_SCALAR_ENCODE_(ctype, slot, val, F)		\
   do {							\
     ctype xsv_ = (val);					\
-    if (XML_SCALAR_FITS_(ctype)) {			\
+    if ([@lua return CNS]_SCALAR_FITS_(ctype)) {			\
       (slot) = NULL;					\
       memcpy(&(slot), &xsv_, sizeof(ctype));		\
     } else {						\
@@ -512,56 +507,56 @@ void xml_destroy(xml_typelist ** ppDoc, const xml_typeFactory *);
       memcpy((slot), &xsv_, sizeof(ctype));		\
     }							\
   } while (0)
-#define XML_SCALAR_LOAD_(ctype, dst, slot)		\
+#define [@lua return CNS]_SCALAR_LOAD_(ctype, dst, slot)		\
   do {							\
-    if (XML_SCALAR_FITS_(ctype))			\
+    if ([@lua return CNS]_SCALAR_FITS_(ctype))			\
       memcpy(&(dst), &(slot), sizeof(ctype));		\
     else						\
       memcpy(&(dst), (slot), sizeof(ctype));		\
   } while (0)
-#define XML_SCALAR_FREE_(ctype, slot, F)		\
+#define [@lua return CNS]_SCALAR_FREE_(ctype, slot, F)		\
   do {							\
-    if (!XML_SCALAR_FITS_(ctype) && (slot))		\
+    if (![@lua return CNS]_SCALAR_FITS_(ctype) && (slot))		\
       (slot) = ReallocateMemory(F, (slot), 0);		\
   } while (0)
 /* Scalar ATTRIBUTE codec. A scalar attribute that is required or has a default
-   is always present, so it is stored BY VALUE (no pointer, no NULL check); an
-   optional-no-default scalar keeps a pointer that is NULL when absent. Both
+   or fixed value always has one, so it is stored BY VALUE (no pointer, no NULL
+   check); any other scalar keeps a pointer that is NULL when absent. Both
    reuse the slot codec so the type-specific parse/serialize stays in one place.
 */
 #define UnmarshalScalarValue(T, ctype, dst, S, F)	\
   do {							\
     void * xsa_ = T##_unmarshal_(S, F);			\
-    XML_SCALAR_LOAD_(ctype, dst, xsa_);			\
-    XML_SCALAR_FREE_(ctype, xsa_, F);			\
+    [@lua return CNS]_SCALAR_LOAD_(ctype, dst, xsa_);			\
+    [@lua return CNS]_SCALAR_FREE_(ctype, xsa_, F);			\
   } while (0)
 #define MarshalScalarValue(N, T, ctype, V, B, F)	\
   do {							\
     void * xsa_;					\
-    XML_SCALAR_ENCODE_(ctype, xsa_, V, F);		\
+    [@lua return CNS]_SCALAR_ENCODE_(ctype, xsa_, V, F);		\
     cstr_append_(B, " "N"=\"", F);			\
     T##_marshal_(xsa_, B, F);				\
     cstr_append_(B, "\"", F);				\
-    XML_SCALAR_FREE_(ctype, xsa_, F);			\
+    [@lua return CNS]_SCALAR_FREE_(ctype, xsa_, F);			\
   } while (0)
 /* element Marshal/Unmarshal/Destroy */
 #define UnmarshalContent(C, T, TL, S)			\
   if (S) {							\
-    xml_typelist content = { TL };			\
+    [@lua return cns]_typelist content = { TL };			\
     content.pData_ = Unmarshal(T, S, C->pFactory_);	\
     context_addContent_(C, content);			\
   }
 #define Destroy(T, D, F) DestroyMthdName_(T,D,F)
 #define PushElement(C, T, TL, A)					\
   {									\
-    xml_typelist element = { TL };					\
+    [@lua return cns]_typelist element = { TL };					\
     element.pData_ = Unmarshal(T, A, C->pFactory_);			\
     context_addContent_(C, element);					\
     context_pushElement_(C, element);					\
   }
 #define PushMixedContent(C)			\
   if (context_contentStr_(C)) {			\
-    xml_typelist string = { XML_STRING };	\
+    [@lua return cns]_typelist string = { [@lua return CNS]_STRING };	\
     string.pData_ = content_popContentStr_(C);	\
     context_addContent_(C, string);		\
   }
@@ -583,77 +578,78 @@ typedef struct {
   unsigned alloc_;
   unsigned size_;
   uint8_t * pMem_;
-} xml_list_t_;
+} [@lua return cns]_list_t_;
 /* ------------ */
 typedef struct {
   char * pStr_;
   char * pItr_;
-} xml_tokenizer_t_;
+} [@lua return cns]_tokenizer_t_;
 /* ------------ */
 typedef struct {
-  xml_typelist element_;
-  xml_list_t_  cntntLst_;
+  [@lua return cns]_typelist element_;
+  [@lua return cns]_list_t_  cntntLst_;
   char       * pContent_;
-} xml_stack_t_;
+} [@lua return cns]_stack_t_;
 /* ------------ */
 typedef struct {
-  xml_stack_t_  stack_[[@lua return maxElementDepth(schema)]];
+  [@lua return cns]_stack_t_  stack_[[@lua return maxElementDepth(schema)]];
   unsigned      depth_;
-  unsigned      unknownElm_;
-  const xml_typeFactory * pFactory_;
-} xml_context_t_;
+  const [@lua return cns]_typeFactory * pFactory_;
+} [@lua return cns]_context_t_;
 /* ------------ */
 static unsigned sdbmHash_(const char *);
-static void xml_invalid_(const char *);
-static XML_Memory_Handling_Suite * XML_initMemSuite_(const xml_typeFactory *);
-static void * xml_realloc_(const xml_typeFactory *, void*, size_t, const char *, const unsigned);
+static void [@lua return cns]_reject_(const char *, const char *);
+static void [@lua return cns]_invalid_(const char *);
+static XML_Memory_Handling_Suite * [@lua return CNS]_initMemSuite_(const [@lua return cns]_typeFactory *);
+static void * [@lua return cns]_realloc_(const [@lua return cns]_typeFactory *, void*, size_t, const char *, const unsigned);
 static void * malloc_(size_t);
 static void * realloc_(void *, size_t);
 static void free_(void*);
-static void * alloc_(size_t, const xml_typeFactory *);
-static xml_list_t_ list_(const size_t, const xml_typeFactory *);
-static inline void list_push_(xml_list_t_ *, const void * const, const xml_typeFactory *);
-static void list_trim_(xml_list_t_ *, const xml_typeFactory *);
-static inline void * list_carray_(xml_list_t_ *);
-static xml_tokenizer_t_ tokenizer_(const char *, const xml_typeFactory *);
-static const char * tokenizer_next_(xml_tokenizer_t_ * const);
-static void tokenizer_destroy_(xml_tokenizer_t_ * const, const xml_typeFactory *);
-static xml_typelist * context_topElement_(xml_context_t_ *);
-static void context_popElement_(xml_context_t_ *);
-static void context_addContent_(xml_context_t_ *, xml_typelist);
-static const char * context_contentStr_(xml_context_t_*);
-static void content_addContentStr_(xml_context_t_ *, const char *, unsigned);
-static char * content_popContentStr_(xml_context_t_ *);
-static inline void cstr_reserve_(char **, size_t, const xml_typeFactory *);
-static char * cstr_init_(const char * restrict, size_t, const xml_typeFactory *);
-static void cstr_destroy_(char **, const xml_typeFactory *);
-static inline void  cstr_append_(char ** restrict, const char * restrict, const xml_typeFactory *);
-static inline void cstr_appendEx_(char ** restrict, const char * restrict, unsigned, const xml_typeFactory *);
+static void * alloc_(size_t, const [@lua return cns]_typeFactory *);
+static [@lua return cns]_list_t_ list_(const size_t, const [@lua return cns]_typeFactory *);
+static inline void list_push_([@lua return cns]_list_t_ *, const void * const, const [@lua return cns]_typeFactory *);
+static void list_trim_([@lua return cns]_list_t_ *, const [@lua return cns]_typeFactory *);
+static inline void * list_carray_([@lua return cns]_list_t_ *);
+static [@lua return cns]_tokenizer_t_ tokenizer_(const char *, const [@lua return cns]_typeFactory *);
+static const char * tokenizer_next_([@lua return cns]_tokenizer_t_ * const);
+static void tokenizer_destroy_([@lua return cns]_tokenizer_t_ * const, const [@lua return cns]_typeFactory *);
+static [@lua return cns]_typelist * context_topElement_([@lua return cns]_context_t_ *);
+static void context_popElement_([@lua return cns]_context_t_ *);
+static void context_addContent_([@lua return cns]_context_t_ *, [@lua return cns]_typelist);
+static const char * context_contentStr_([@lua return cns]_context_t_*);
+static void content_addContentStr_([@lua return cns]_context_t_ *, const char *, unsigned);
+static char * content_popContentStr_([@lua return cns]_context_t_ *);
+static inline void cstr_reserve_(char **, size_t, const [@lua return cns]_typeFactory *);
+static char * cstr_init_(const char * restrict, size_t, const [@lua return cns]_typeFactory *);
+static void cstr_destroy_(char **, const [@lua return cns]_typeFactory *);
+static inline void  cstr_append_(char ** restrict, const char * restrict, const [@lua return cns]_typeFactory *);
+static inline void cstr_appendEx_(char ** restrict, const char * restrict, unsigned, const [@lua return cns]_typeFactory *);
 static void startElement_(void *, const XML_Char *, const XML_Char **);
 static void endElement_(void *, const XML_Char *);
 static void elementContent_(void *, const XML_Char *, int);
-static void xml_typelist_marshal_(const xml_typelist *, char **, const xml_typeFactory *);
+static void [@lua return cns]_typelist_marshal_(const [@lua return cns]_typelist *, char **, const [@lua return cns]_typeFactory *);
 [@lua return topologicalSort(schema, outputDclrTypeMthds)]
 /* ------------ */
-__thread const xml_typeFactory * gspFactory = NULL;
+static __thread const [@lua return cns]_typeFactory * gspFactory = NULL;
 /* ------------ */
-xml_typelist *
-xml_unmarshal(const char * pBuf, size_t size, const xml_typeFactory * pFactory) {
-  xml_typelist * pRetObj = ReallocateMemory(pFactory, 0, sizeof(xml_typelist) * 2);
-  xml_context_t_ ctx = { 
+[@lua return cns]_typelist *
+[@lua return cns]_unmarshal(const char * pBuf, size_t size, const [@lua return cns]_typeFactory * pFactory) {
+  [@lua return cns]_typelist * pRetObj = ReallocateMemory(pFactory, 0, sizeof([@lua return cns]_typelist) * 2);
+  [@lua return cns]_context_t_ ctx = { 
     .depth_ = 0, 
-    .unknownElm_ = 0, 
     .pFactory_ = pFactory 
   };
-  XML_Parser parser = XML_ParserCreate_MM(NULL, XML_initMemSuite_(pFactory), NULL);
+  XML_Parser parser;
   /* zero out return block */
-  memset(pRetObj, 0, sizeof(xml_typelist) * 2);
-  /* parse xml document */
+  memset(pRetObj, 0, sizeof([@lua return cns]_typelist) * 2);
+  /* parse xml document; namespace-aware, so names arrive as "uri:local" */
   gspFactory = pFactory;
+  parser = XML_ParserCreate_MM(NULL, [@lua return CNS]_initMemSuite_(pFactory), ":");
   XML_SetUserData(parser, &ctx);
   XML_SetElementHandler(parser, startElement_, endElement_);
   XML_SetCharacterDataHandler(parser, elementContent_);
-  XML_Parse(parser, pBuf, size, XML_TRUE);
+  if (XML_STATUS_ERROR == XML_Parse(parser, pBuf, size, XML_TRUE))
+    [@lua return cns]_reject_("malformed document", XML_ErrorString(XML_GetErrorCode(parser)));
   XML_ParserFree(parser);
   /* return root element */
   *pRetObj = ctx.stack_[0].element_;
@@ -661,14 +657,32 @@ xml_unmarshal(const char * pBuf, size_t size, const xml_typeFactory * pFactory) 
 }
 /* ------------ */
 char *
-xml_marshal(const xml_typelist * pDoc, const xml_typeFactory * pFactory) {
+[@lua return cns]_marshal(const [@lua return cns]_typelist * pDoc, const [@lua return cns]_typeFactory * pFactory) {
   char * pBuf = cstr_init_("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n", -1, pFactory);
   char * pRet;
   size_t len;
-  xml_typelist_marshal_(pDoc, &pBuf, pFactory);
+  [@lua return cns]_typelist_marshal_(pDoc, &pBuf, pFactory);
   /* Hand back a plain buffer (no hidden header) so callers can free() it. */
   len = CSTR_HDR_(pBuf)->len_;
-  pRet = memcpy(ReallocateMemory(pFactory, NULL, len + 1), pBuf, len + 1);
+[@lua
+local decl = c_nsRootDecl()
+if decl == "" then
+   return "  pRet = memcpy(ReallocateMemory(pFactory, NULL, len + 1), pBuf, len + 1);"
+end
+-- Every namespace is declared on the document-root start tag: splice the
+-- declarations in after the root's name (the first '<' past the prolog).
+return table.concat({
+   "  {",
+   ("    static const char kNsDecl[] = \"%s\";"):format(decl),
+   "    const char * pTag = strchr(pBuf + 1, '<');",
+   "    const size_t at = pTag ? (size_t)(pTag - pBuf) + strcspn(pTag, \" />\") : len;",
+   "    pRet = ReallocateMemory(pFactory, NULL, len + sizeof(kNsDecl));",
+   "    memcpy(pRet, pBuf, at);",
+   "    memcpy(pRet + at, kNsDecl, sizeof(kNsDecl) - 1);",
+   "    memcpy(pRet + at + sizeof(kNsDecl) - 1, pBuf + at, len + 1 - at);",
+   "  }",
+}, "\n")
+]
   cstr_destroy_(&pBuf, pFactory);
   return pRet;
 }
@@ -681,15 +695,20 @@ sdbmHash_(const char * pStr) {
   return hash;
 }
 /* ------------ */
-/* Facet validation failure: no exceptions in C, so abort the parse. */
+/* Rejected document: no exceptions in C, so abort the parse. */
 static void
-xml_invalid_(const char * pWhat) {
-  fprintf(stderr, "xml: facet violation (%s)\n", pWhat);
+[@lua return cns]_reject_(const char * pWhy, const char * pWhat) {
+  fprintf(stderr, "[@lua return cns]: %s (%s)\n", pWhy, pWhat);
   exit(1);
 }
 /* ------------ */
+static void
+[@lua return cns]_invalid_(const char * pWhat) {
+  [@lua return cns]_reject_("facet violation", pWhat);
+}
+/* ------------ */
 static XML_Memory_Handling_Suite *
-XML_initMemSuite_(const xml_typeFactory * pFactory) {
+[@lua return CNS]_initMemSuite_(const [@lua return cns]_typeFactory * pFactory) {
   static XML_Memory_Handling_Suite gsMemSuite = {
     .malloc_fcn = malloc_,
     .realloc_fcn = realloc_,
@@ -699,9 +718,9 @@ XML_initMemSuite_(const xml_typeFactory * pFactory) {
 }
 /* ------------ */
 static void *
-xml_realloc_(const xml_typeFactory * pFactory, void * pMem, size_t size, const char * pFileName, const unsigned lineNo) {
-  if (pFactory && pFactory->xml_realloc)
-    return pFactory->xml_realloc(pFactory, pMem, size, pFileName, lineNo);
+[@lua return cns]_realloc_(const [@lua return cns]_typeFactory * pFactory, void * pMem, size_t size, const char * pFileName, const unsigned lineNo) {
+  if (pFactory && pFactory->[@lua return cns]_realloc)
+    return pFactory->[@lua return cns]_realloc(pFactory, pMem, size, pFileName, lineNo);
   else {
     pMem = realloc(pMem, size);
     if (pMem && !size) free(pMem);
@@ -711,27 +730,27 @@ xml_realloc_(const xml_typeFactory * pFactory, void * pMem, size_t size, const c
 /* ------------ */
 static void * 
 malloc_(size_t size) {
-  return xml_realloc_(gspFactory, NULL, size, __FILE__, __LINE__);
+  return [@lua return cns]_realloc_(gspFactory, NULL, size, __FILE__, __LINE__);
 }
 /* ------------ */
 static void * 
 realloc_(void * pMem, size_t size) {
-  return xml_realloc_(gspFactory, pMem, size, __FILE__, __LINE__);
+  return [@lua return cns]_realloc_(gspFactory, pMem, size, __FILE__, __LINE__);
 }
 /* ------------ */
 static void 
 free_(void* pMem) {
-  xml_realloc_(gspFactory, pMem, 0, __FILE__, __LINE__);
+  [@lua return cns]_realloc_(gspFactory, pMem, 0, __FILE__, __LINE__);
 }
 /* ------------ */
 static void *
-alloc_(size_t size, const xml_typeFactory * pFactory) {
+alloc_(size_t size, const [@lua return cns]_typeFactory * pFactory) {
   return memset(ReallocateMemory(pFactory, NULL, size), 0, size);
 }
 /* ------------ */
-static xml_list_t_ 
-list_(const size_t elmsz, const xml_typeFactory * pFactory) {
-  xml_list_t_ ret = { 
+static [@lua return cns]_list_t_ 
+list_(const size_t elmsz, const [@lua return cns]_typeFactory * pFactory) {
+  [@lua return cns]_list_t_ ret = { 
     .elmSz_ = elmsz, 
     .alloc_ = 4, 
     .size_ = 0,
@@ -741,7 +760,7 @@ list_(const size_t elmsz, const xml_typeFactory * pFactory) {
 }
 /* ------------ */
 static inline void
-list_push_(xml_list_t_ * pLst, const void * const pObj, const xml_typeFactory * pFactory) {
+list_push_([@lua return cns]_list_t_ * pLst, const void * const pObj, const [@lua return cns]_typeFactory * pFactory) {
   if (pLst->size_ == pLst->alloc_) {
     pLst->pMem_ = ReallocateMemory(pFactory, pLst->pMem_, (pLst->alloc_ <<=1) * pLst->elmSz_);
   }
@@ -753,27 +772,27 @@ list_push_(xml_list_t_ * pLst, const void * const pObj, const xml_typeFactory * 
    iterated by count (no sentinel). The DOM content list is sentinel-
    terminated and skips this, so this is unused for list-free schemas. */
 __attribute__((__unused__)) static void
-list_trim_(xml_list_t_ * pLst, const xml_typeFactory * pFactory) {
+list_trim_([@lua return cns]_list_t_ * pLst, const [@lua return cns]_typeFactory * pFactory) {
   pLst->alloc_ = pLst->size_;
   pLst->pMem_ = ReallocateMemory(pFactory, pLst->pMem_, pLst->alloc_ * pLst->elmSz_);
 }
 /* ------------ */
 static inline void *
-list_carray_(xml_list_t_ * pLst) {
+list_carray_([@lua return cns]_list_t_ * pLst) {
   return pLst->pMem_;
 }
 /* ------------ */
 // __attribute__((__unused__)) static void 
 /* ------------ */
-__attribute__((__unused__)) static xml_tokenizer_t_
-tokenizer_(const char * pStr, const xml_typeFactory * pFactory) {
-  xml_tokenizer_t_ ret;
+__attribute__((__unused__)) static [@lua return cns]_tokenizer_t_
+tokenizer_(const char * pStr, const [@lua return cns]_typeFactory * pFactory) {
+  [@lua return cns]_tokenizer_t_ ret;
   ret.pItr_ = ret.pStr_ = cstr_init_(pStr, -1, pFactory);
   return ret;
 }
 /* ------------ */
 __attribute__((__unused__)) static const char *
-tokenizer_next_(xml_tokenizer_t_ * const pTknzr) {
+tokenizer_next_([@lua return cns]_tokenizer_t_ * const pTknzr) {
   const char * pRetStr = pTknzr->pItr_;  
   if (*pRetStr) {
     for (; *pTknzr->pItr_ && !isspace(*pTknzr->pItr_); ++pTknzr->pItr_) {}
@@ -785,29 +804,29 @@ tokenizer_next_(xml_tokenizer_t_ * const pTknzr) {
 }
 /* ------------ */
 __attribute__((__unused__)) void 
-tokenizer_destroy_(xml_tokenizer_t_ * const pTknzr, const xml_typeFactory * pFactory) {
+tokenizer_destroy_([@lua return cns]_tokenizer_t_ * const pTknzr, const [@lua return cns]_typeFactory * pFactory) {
   cstr_destroy_(&pTknzr->pStr_, pFactory);
 }
 /* ------------ */
 static void
-context_pushElement_(xml_context_t_ * pCtx, xml_typelist element) {
+context_pushElement_([@lua return cns]_context_t_ * pCtx, [@lua return cns]_typelist element) {
   const unsigned ndx = pCtx->depth_++;
   pCtx->stack_[ndx].element_ = element;
-  pCtx->stack_[ndx].cntntLst_ = list_(sizeof(xml_typelist), pCtx->pFactory_);
+  pCtx->stack_[ndx].cntntLst_ = list_(sizeof([@lua return cns]_typelist), pCtx->pFactory_);
   pCtx->stack_[ndx].pContent_ = NULL;
 }
 /* ------------ */
-static xml_typelist *
-context_topElement_(xml_context_t_ * pCtx) {
+static [@lua return cns]_typelist *
+context_topElement_([@lua return cns]_context_t_ * pCtx) {
   const int ndx = pCtx->depth_ - 1;
   return (ndx > - 1) ? &pCtx->stack_[ndx].element_ : NULL;
 }
 /* ------------ */
 static void
-context_popElement_(xml_context_t_ * pCtx) {
-  xml_stack_t_  * pStack     = &pCtx->stack_[--(pCtx->depth_)];
-  xml_typelist ** ppCntntLst = (xml_typelist **)pStack->element_.pData_;
-  xml_typelist term = { 0, NULL };
+context_popElement_([@lua return cns]_context_t_ * pCtx) {
+  [@lua return cns]_stack_t_  * pStack     = &pCtx->stack_[--(pCtx->depth_)];
+  [@lua return cns]_typelist ** ppCntntLst = ([@lua return cns]_typelist **)pStack->element_.pData_;
+  [@lua return cns]_typelist term = { 0, NULL };
   /* Terminator-pushed list iterates to the {0,NULL} sentinel, so the spare
      capacity past size_ is never read — skip the realloc-down trim. */
   list_push_(&pStack->cntntLst_, &term, pCtx->pFactory_);
@@ -816,29 +835,29 @@ context_popElement_(xml_context_t_ * pCtx) {
 }
 /* ------------ */
 static void
-context_addContent_(xml_context_t_ * pCtx, xml_typelist content) {
+context_addContent_([@lua return cns]_context_t_ * pCtx, [@lua return cns]_typelist content) {
   const int ndx      = pCtx->depth_ - 1;
   if (ndx > -1) {
-    xml_list_t_  * pContent = &pCtx->stack_[ndx].cntntLst_;
+    [@lua return cns]_list_t_  * pContent = &pCtx->stack_[ndx].cntntLst_;
     list_push_(pContent, &content, pCtx->pFactory_);
   }
 }
 /* ------------ */
 static const char *
-context_contentStr_(xml_context_t_ * pCtx) {
+context_contentStr_([@lua return cns]_context_t_ * pCtx) {
   const int ndx = pCtx->depth_ - 1;
   return (ndx > -1) ? pCtx->stack_[ndx].pContent_ : NULL;
 }
 /* ------------ */
-static void
-content_addContentStr_(xml_context_t_ * pCtx, const char * pStr, unsigned len) {
+__attribute__((__unused__)) static void
+content_addContentStr_([@lua return cns]_context_t_ * pCtx, const char * pStr, unsigned len) {
   const int ndx = pCtx->depth_ - 1;
   if (ndx > -1)
     cstr_appendEx_(&pCtx->stack_[ndx].pContent_, pStr, len, pCtx->pFactory_);
 }
 /* ------------ */
 __attribute__((__unused__)) static char *
-content_popContentStr_(xml_context_t_ * pCtx) {
+content_popContentStr_([@lua return cns]_context_t_ * pCtx) {
   const int ndx = pCtx->depth_ - 1;
   char * pRetVal = NULL;
   if (ndx > -1) {
@@ -850,7 +869,7 @@ content_popContentStr_(xml_context_t_ * pCtx) {
 /* ------------ */
 /* Grow buffer behind *ppDst to hold len_ + extra bytes; doubling capacity. */
 static inline void
-cstr_reserve_(char ** ppDst, size_t extra, const xml_typeFactory * pFactory) {
+cstr_reserve_(char ** ppDst, size_t extra, const [@lua return cns]_typeFactory * pFactory) {
   cstr_hdr_t_ * pHdr = *ppDst ? CSTR_HDR_(*ppDst) : NULL;
   size_t len = pHdr ? pHdr->len_ : 0;
   size_t cap = pHdr ? pHdr->cap_ : 0;
@@ -865,7 +884,7 @@ cstr_reserve_(char ** ppDst, size_t extra, const xml_typeFactory * pFactory) {
 }
 /* ------------ */
 static char *
-cstr_init_(const char * restrict pSrc, size_t len, const xml_typeFactory * pFactory) {
+cstr_init_(const char * restrict pSrc, size_t len, const [@lua return cns]_typeFactory * pFactory) {
   size_t strLen = ((len == -1) ? strlen(pSrc) : len);
   char * pRet = NULL;
   cstr_reserve_(&pRet, strLen, pFactory);
@@ -876,7 +895,7 @@ cstr_init_(const char * restrict pSrc, size_t len, const xml_typeFactory * pFact
 }
 /* ------------ */
 static void
-cstr_destroy_(char ** ppSrc, const xml_typeFactory * pFactory) {
+cstr_destroy_(char ** ppSrc, const [@lua return cns]_typeFactory * pFactory) {
   if (*ppSrc) {
     ReallocateMemory(pFactory, CSTR_HDR_(*ppSrc), 0);
     *ppSrc = NULL;
@@ -884,7 +903,7 @@ cstr_destroy_(char ** ppSrc, const xml_typeFactory * pFactory) {
 }
 /* ------------ */
 static inline void
-cstr_appendEx_(char ** restrict ppDst, const char * restrict pSrc, unsigned size, const xml_typeFactory * pFactory) {
+cstr_appendEx_(char ** restrict ppDst, const char * restrict pSrc, unsigned size, const [@lua return cns]_typeFactory * pFactory) {
   size_t add = pSrc ? size : 0;
   size_t len;
   cstr_reserve_(ppDst, add, pFactory);
@@ -896,7 +915,7 @@ cstr_appendEx_(char ** restrict ppDst, const char * restrict pSrc, unsigned size
 }
 /* ------------ */
 static inline void
-cstr_append_(char ** restrict ppDst, const char * restrict pSrc, const xml_typeFactory * pFactory) {
+cstr_append_(char ** restrict ppDst, const char * restrict pSrc, const [@lua return cns]_typeFactory * pFactory) {
   cstr_appendEx_(ppDst, pSrc, pSrc ? (unsigned)strlen(pSrc) : 0, pFactory);
 }
 /* ------------ */

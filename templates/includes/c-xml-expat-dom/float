@@ -12,7 +12,7 @@ function float:new(typeFactory, typedef)
 end
 
 function float:typeName()
-   return ("xml_float")
+   return cname("float")
 end
 
 function float:inlineScalar()
@@ -46,6 +46,7 @@ function float:defDestroy()
 end
 
 function float:test()
-   return "493.234"
+   -- %f prints six decimals: sample a value it reproduces exactly
+   return "493.250000"
 end
 ]

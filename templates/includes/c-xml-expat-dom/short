@@ -12,7 +12,7 @@ function short:new(typeFactory, typedef)
 end
 
 function short:typeName()
-   return ("xml_short")
+   return cname("short")
 end
 
 function short:inlineScalar()

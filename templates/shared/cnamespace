@@ -1,0 +1,13 @@
+[@lua -- `-cnamespace <ns>`: the C/C++ identifier namespace of a generated
+	-- binding (unrelated to the XML targetNamespace). Defaults to `xml`.
+	CNAMESPACE_HELP =
+		'-cnamespace <C/C++ identifier namespace of the generated names;'
+		..' unrelated to the XML targetNamespace (default: xml)>'
+	function cnamespace()
+		local ns = __CMD_ARGS__['-cnamespace'] or 'xml'
+		if not ns:match('^[A-Za-z_][A-Za-z0-9_]*$') then
+			error('-cnamespace must be a C identifier, got "'..ns..'"')
+		end
+		return ns
+	end
+]

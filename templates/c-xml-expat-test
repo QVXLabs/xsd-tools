@@ -8,20 +8,8 @@
 ][@lua --include xsd to c type mapping
 	return include 'c-xml-expat-sax/c_type_info'
 ][@lua --generate helper globals
-	-- must match the identifier assignment in the c-xml-expat template exactly,
-	-- so seed c_safeNames with the same C keyword + member-name reserved set.
-	local C_KEYWORDS = {}
-	for w in ('auto break case char const continue default do double else enum '
-		..'extern float for goto if inline int long register restrict return '
-		..'short signed sizeof static struct switch typedef union unsigned void '
-		..'volatile while eid Content'):gmatch('%S+') do
-		C_KEYWORDS[w] = true
-	end
-	schema = schema.c_safeNames(C_KEYWORDS)
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx) so the marshal-driver walk uses the same
-	-- identifiers as the header.
-	schema.canonicalizeDeps()
+	-- the identifier assignment of the c-xml-expat template
+	include 'c-xml-expat-sax/idents'
 	uniqueXSDTypes = schema.uniqueTypes()
 	-- map xsd types to unique c-types
 	uniqueCTypes = {}
@@ -43,7 +31,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
-#include "xml_[@lua return schemaName].h"
+#include "[@lua return cns]_[@lua return schemaName].h"
 
 [@lua -- output test data
 	local outbuf = stringBuffer:new()
@@ -60,54 +48,89 @@
 	table.map(listTypes, function(_,v)
 		outbuf:append(v.test.subDef(listTypeVarMap[v]))
 	end)
-	-- output stage declarations of objects (main declarations)
-	local ID = 1
+	-- a test value of a type; a list takes its first stage declaration
+	local function testValue(c_type, facets)
+		return c_type.test.assign(
+			"c_list" == c_type.type and listTypeVarMap[c_type] or facets)
+	end
+	-- output stage declarations of objects (main declarations); eid_ is left
+	-- unset, marshalling does not read it
 	table.map(typeSansRoot, function(_, node)
-		-- build list of attributes to output test values for
-		valTbl = {'.eid_ = '..tostring(ID)}
-		local prcssType = function(member, xsdType)
-			local c_type = c_narrowCType(xsdType.type, xsdType.facets)
-			if "c_list" == c_type.type then
-				local cVarName = listTypeVarMap[c_type]
-				table.insert(valTbl, c_type.buildVar('.',member)..' = '..c_type.test.assign(cVarName))
-			else
-				table.insert(valTbl, c_type.buildVar('.',member)..' = '..c_type.test.assign(xsdType.facets))
+		local valTbl = {}
+		table.map(node.attributes, function(_, attr)
+			local m = c_attrMember(attr)
+			local value = testValue(m.ctype, attr.facets)
+			-- an optional scalar is held by pointer: give it a value to point at
+			if m.byPtr then
+				local var = node.ident..'Tst_'..attr.ident
+				outbuf:append(table.concat({
+					'static const ', m.ctype.c_type.name(), ' ', var, ' = ', value, ';\n',
+				}))
+				value = '&'..var
 			end
-		end
-		table.map(node.attributes, function(_, attr) prcssType(attr.ident, attr) end)
+			table.insert(valTbl, m.var('.')..' = '..value)
+		end)
 		if next(node.content) then
-			prcssType("Content", node.content)
+			local c_type = c_narrowCType(node.content.type, node.content.facets)
+			table.insert(valTbl, c_type.buildVar('.', 'Content')..' = '
+				..testValue(c_type, node.content.facets))
 		end
 		outbuf:append(table.concat({
-			"static const xml_", node.ident, " ", node.ident, "Tst = {", table.concat(valTbl, ','),"};\n",
+			"static const ", cns, "_", node.ident, " ", node.ident, "Tst = {",
+			next(valTbl) and table.concat(valTbl, ',') or '0', "};\n",
 		}));
-		-- inc the ID
-		ID = ID + 1
 	end)
 	return outbuf:str()
 ]
 
-static void* reallocCb(struct xml_marshaller* pMarshaller, void* pMem, size_t size) {
+/* blocks handed out by reallocCb and not yet returned, and the calls made */
+static long liveBlocks = 0;
+static unsigned long reallocCalls = 0;
+/* elements delivered to the unmarshal callbacks */
+static unsigned long unmarshalled = 0;
+
+static void* reallocCb(struct [@lua return cns]_marshaller* pMarshaller, void* pMem, size_t size) {
 	(void)pMarshaller;
+	++reallocCalls;
+	if (0 == size) {
+		if (pMem) --liveBlocks;
+		free(pMem);
+		return NULL;
+	}
+	if (!pMem) ++liveBlocks;
 	return realloc(pMem, size);
 }
 
 [@lua -- output unmarshal functions
 	local outbuf = stringBuffer:new()
+	-- the scopes an element may be delivered in, as a condition on `parent`
+	local scopes = {}
+	table.map(schema.types, function(_, parent)
+		table.map(parent.dependents, function(_, child)
+			scopes[child] = scopes[child] or {}
+			table.insert(scopes[child], 'parent == '..CNS..'_ELMID_'..parent.ident)
+		end)
+	end)
 	table.map(typeSansRoot, function(_, node)
 		outbuf:append(table.concat({
-			"static void unmarshal_", node.ident, "(struct xml_marshaller* pMarshaller, const xml_", node.ident, "* pObj, uint32_t parent) {\n",
+			"static void unmarshal_", node.ident, "(struct ", cns, "_marshaller* pMarshaller, const ", cns, "_", node.ident, "* pObj, ", cns, "_ElementId parent) {\n",
 			"\t(void)pMarshaller;\n",
 			"\t(void)parent;\n",
 			"\t(void)pObj;\n",
+			"\t++unmarshalled;\n",
+			"\tassert(pObj->eid_ == ", CNS, "_ELMID_", node.ident, ");\n",
+			"\tassert(", table.concat(scopes[node] or {'0'}, ' || '), ");\n",
 		}))
-		local prcssType = function(member, xsdtype)
-			local c_type = c_narrowCType(xsdtype.type, xsdtype.facets)
-			outbuf:append(c_type.test.assert(c_type.buildVar('pObj->', member), c_type.buildVar(node.ident..'Tst'..'.', member)))
-		end
-		table.map(node.attributes, function(_, attr) prcssType(attr.ident, attr) end)
+		table.map(node.attributes, function(_, attr)
+			local m = c_attrMember(attr)
+			if m.byPtr then
+				outbuf:append('\tassert('..m.ptr('pObj->')..');\n')
+			end
+			outbuf:append(m.ctype.test.assert(m.value('pObj->'), m.value(node.ident..'Tst.')))
+		end)
 		if next(node.content) then
-			prcssType("Content", node.content)
+			local c_type = c_narrowCType(node.content.type, node.content.facets)
+			outbuf:append(c_type.test.assert(c_type.buildVar('pObj->', 'Content'), c_type.buildVar(node.ident..'Tst.', 'Content')))
 		end
 		outbuf:append("}\n")
 	end)
@@ -115,8 +138,8 @@ static void* reallocCb(struct xml_marshaller* pMarshaller, void* pMem, size_t si
 ]
 
 int main(void) {
-	xml_buffer output;
-	xml_marshaller mrshllr = { 
+	[@lua return cns]_buffer output;
+	[@lua return cns]_marshaller mrshllr = { 
 		.realloc = reallocCb,
 [@lua --output unmarshal function assignments
 	local tbl = {}
@@ -126,48 +149,65 @@ int main(void) {
 	return table.concat(tbl, ",\n")
 ]
 	};
-	/* test marshalling */
-[@lua --output marshalling statements
+[@lua --output one round trip per document (global element)
 	local outbuf = stringBuffer:new()
-	local rootHasDeps = next(schema.types[schema.root].dependents)
-	-- the entry returns the document's callback struct (now a pointer)
-	if rootHasDeps then
-		outbuf:append('\tconst xml_marshal_'..schema.types[schema.root].ident
-			..'* ret0 = xml_marshal(&mrshllr);\n')
-	else
-		outbuf:append('\txml_marshal(&mrshllr);\n')
-	end
+	local root = schema.types[schema.root]
 	-- Drive the fluent marshaller depth-first. A recursive type is its own
 	-- ancestor; cap re-entry at twice per active path so the self/mutual
 	-- recursion edge is exercised while the synthesised document stays finite.
 	local seqId = 0
 	local onPath = {}
-	local function marshalChildren(parentVar, node)
-		table.map(node.dependents, function(_, child)
-			if next(child.dependents) then
-				if (onPath[child.ident] or 0) >= 2 then return end
-				onPath[child.ident] = (onPath[child.ident] or 0) + 1
-				seqId = seqId + 1
-				local v = 'ret'..seqId
-				outbuf:append('\tconst xml_marshal_'..child.ident..'* '..v..' = '
-					..parentVar..'->marshal_'..child.ident
-					..'(&mrshllr, &'..child.ident..'Tst);\n')
-				marshalChildren(v, child)
-				onPath[child.ident] = onPath[child.ident] - 1
-			else
-				outbuf:append('\t'..parentVar..'->marshal_'..child.ident
-					..'(&mrshllr, &'..child.ident..'Tst);\n')
-			end
+	-- marshal calls emitted: each must come back through an unmarshal callback
+	marshalCalls = 0
+	local function marshalChild(parentVar, child)
+		local call = parentVar..'->marshal_'..child.ident
+			..'(&mrshllr, &'..child.ident..'Tst);\n'
+		if not next(child.dependents) then
+			marshalCalls = marshalCalls + 1
+			outbuf:append('\t\t'..call)
+			return
+		end
+		if (onPath[child.ident] or 0) >= 2 then return end
+		onPath[child.ident] = (onPath[child.ident] or 0) + 1
+		marshalCalls = marshalCalls + 1
+		seqId = seqId + 1
+		local v = 'ret'..seqId
+		outbuf:append('\t\tconst '..cns..'_marshal_'..child.ident..'* '..v..' = '..call)
+		table.map(child.dependents, function(_, grandchild)
+			marshalChild(v, grandchild)
 		end)
+		onPath[child.ident] = onPath[child.ident] - 1
 	end
-	if rootHasDeps then
-		marshalChildren('ret0', schema.types[schema.root])
+	local function roundTrip(marshalStmts)
+		outbuf:append('\t{\n\t\t/* test marshalling */\n')
+		marshalStmts()
+		outbuf:append(table.concat({
+			'\t\toutput = ', cns, '_marshal_flush(&mrshllr, 1);\n',
+			'\t\t/* test unmarshalling */\n',
+			'\t\t', cns, '_unmarshal(&mrshllr, &output, 1);\n',
+			'\t\t/* clean up */\n',
+			'\t\treallocCb(&mrshllr, output.pBuf_, 0);\n\t}\n',
+		}))
 	end
+	if not next(root.dependents) then
+		roundTrip(function() outbuf:append('\t\t'..cns..'_marshal(&mrshllr);\n') end)
+	end
+	table.map(root.dependents, function(_, docRoot)
+		roundTrip(function()
+			-- the entry returns the document's callback struct
+			outbuf:append('\t\tconst '..cns..'_marshal_document* ret0 = '
+				..cns..'_marshal(&mrshllr);\n')
+			marshalChild('ret0', docRoot)
+		end)
+	end)
 	return outbuf:str()
-]	output = xml_marshal_flush(&mrshllr, 1);
-	/* test unmarshalling */
-	xml_unmarshal(&mrshllr, &output, 1);
-	/* clean up */
-	output.pBuf_ = realloc(output.pBuf_, 0);
+]	if (!reallocCalls || liveBlocks) {
+		fprintf(stderr, "realloc hook: %lu calls, %ld blocks outstanding\n", reallocCalls, liveBlocks);
+		return 1;
+	}
+	if (unmarshalled != [@lua return marshalCalls]) {
+		fprintf(stderr, "unmarshalled %lu of [@lua return marshalCalls] marshalled elements\n", unmarshalled);
+		return 1;
+	}
 	return 0;
 }
