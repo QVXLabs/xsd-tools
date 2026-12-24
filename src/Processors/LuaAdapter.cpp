@@ -36,6 +36,8 @@
 #define QUALIFIED_TAG  "qualified"
 #define DOCUMENTATION_TAG "documentation"
 #define TYPEREF_TAG    "typeref"
+#define BUILTIN_TAG    "builtin"
+#define MIXED_TAG      "mixed"
 #define DEBUG_LUASTACK (0)
 
 using namespace std;
@@ -132,6 +134,16 @@ LuaType *
 LuaContent::Type(const std::string& rTypeName, const int maxOccurs,
                  const int minOccurs) {
 	return new LuaType(getLuaState_(), rTypeName, maxOccurs, minOccurs);
+}
+
+bool
+LuaContent::Has(const std::string& rName) {
+	lua_State * pLuaState = getLuaState_();
+	/* content table is at stack top */
+	lua_getfield(pLuaState, -1, rName.c_str());
+	const bool present = !lua_isnil(pLuaState, -1);
+	lua_pop(pLuaState, 1);
+	return present;
 }
 
 /* Class LuaSchema */
@@ -265,11 +277,29 @@ LuaType::Documentation(const std::string& rText) {
 void
 LuaType::TypeRef(const std::string& rElemName) {
 	/* mark this node as a by-name reference to an enclosing element's type
-	   instead of expanding it inline, which would not terminate. trnsfrm_old
-	   resolves the name against the flat type registry. */
+	   instead of expanding it inline, which would not terminate. Templates
+	   resolve the name to the nearest enclosing element (shared/schemaEx). */
 	lua_State * pLuaState = getLuaState_();
 	lua_pushstring(pLuaState, rElemName.c_str());
 	lua_setfield(pLuaState, -2, TYPEREF_TAG);
+}
+
+/* set a `true` flag on the type table at stack top */
+static void setFlag_(lua_State * pLuaState, const char * pTag) {
+	lua_pushboolean(pLuaState, 1);
+	lua_setfield(pLuaState, -2, pTag);
+}
+
+void
+LuaType::Builtin() {
+	/* an empty complex element is the same empty table as a builtin type;
+	   this flag is what tells them apart */
+	setFlag_(getLuaState_(), BUILTIN_TAG);
+}
+
+void
+LuaType::Mixed() {
+	setFlag_(getLuaState_(), MIXED_TAG);
 }
 
 /* Class LuaAttribute */
@@ -285,6 +315,7 @@ LuaAttribute::LuaAttribute(	lua_State * pLuaState,
 	/* create emtpty table for attribute name/type pair */
 	lua_newtable(pLuaState);
 	LuaType * pType = new LuaType(pLuaState, rType.Name(), 1);
+	pType->Builtin();
 	/* append default value to type definition */
 	if (pDefault) {
 		lua_pushstring(pLuaState, pDefault->c_str());

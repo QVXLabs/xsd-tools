@@ -75,6 +75,8 @@ namespace Processors {
 		 * referencing site for ref= elements, pNode otherwise) */
 		void processElement_(const XSD::Elements::Element* pNode,
 							 const XSD::Elements::Element* pOccursSite);
+		/* add the `string` text entry of a mixed-content type */
+		void addMixedText_(LuaContent& rContent);
 		/* dispatch a restriction's facet children to this processor */
 		void walkFacets_(const XSD::Elements::Node* pNode);
 		/* accumulate an attribute's restriction facets onto facets_ */

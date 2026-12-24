@@ -189,13 +189,11 @@ LuaProcessor::processElement_(	const XSD::Elements::Element* pNode,
 			pLuaType->Qualified(pNode->Qualified());
 			pLuaType->Documentation(documentationOf_(pNode));
 			/* Recursion: if this very element is already being expanded higher
-			   on the path, emit a by-name reference instead of expanding it
-			   again (which would not terminate). Otherwise mark it and expand;
-			   trnsfrm_old resolves the reference against the flat registry. */
+			   on the path, emit a by-name reference to it instead of expanding
+			   it again (which would not terminate). Otherwise mark it and
+			   expand. */
 			const void* pElmKey = &pNode->GetXMLElm();
 			if (0 != activePath_->count(pElmKey)) {
-				/* reference the enclosing element's type by name; trnsfrm_old
-				   links it to that element's flat-registry entry. */
 				pLuaType->TypeRef(pNode->Name());
 			} else {
 				PathMark mark(*activePath_, pElmKey);
@@ -292,10 +290,8 @@ LuaProcessor::ProcessAttribute(const XSD::Elements::Attribute* pNode) {
 		SimpleTypeExtracter typeXtr;
 		unique_ptr<XSD::Types::BaseType> pType(pNode->Type());
 		LuaType * pLuaType = dynamic_cast<LuaType*>(luaAdapter_());
-		/* attributes attach to a type table; in a content-only context (e.g. a
-		   mixed complexType, which re-enters with a LuaContent adapter) there is
-		   no type to attach to. Skip rather than dereference null — mixed-
-		   content attributes aren't modelled (documented limitation). */
+		/* attributes attach to a type table; a content-only context has
+		   none, so skip rather than dereference null */
 		if (NULL == pLuaType)
 			return;
 		unique_ptr<string> pDefault(nullptr);
@@ -368,29 +364,33 @@ LuaProcessor::walkAttributeFacets_(const XSD::Types::BaseType* pType) {
 
 /* virtual */ void 
 LuaProcessor::ProcessComplexType(const XSD::Elements::ComplexType* pNode) {
-	/* add a string to the content type if it is mixed mode */
+	LuaType * pLuaType = dynamic_cast<LuaType*>(luaAdapter_());
 	if (pNode->Mixed()) {
-		/* inserts basic type. Handle array types the same as basic types */
-		LuaContent * pLuaContent = dynamic_cast<LuaContent*>(luaAdapter_());
-		if (NULL == pLuaContent) {
-			/* enter the type content table & add elements, then leave */
-			LuaType * pLuaType = dynamic_cast<LuaType*>(luaAdapter_());
-			LuaProcessor processor(pLuaType->Content());
-			processor.activePath_ = activePath_;
-			processor.ProcessComplexType(pNode);
+		/* mixed text is a `string` in the content table. The element is also
+		   flagged, because a child element named `string` takes that key. */
+		if (NULL != pLuaType) {
+			pLuaType->Mixed();
+			unique_ptr<LuaContent> pLuaContent(pLuaType->Content());
+			addMixedText_(*pLuaContent);
 		} else {
-			unique_ptr<XSD::Types::String> pType(new XSD::Types::String());
-			delete (pLuaContent->Type(pType->Name(), 1));
-			pNode->ParseChildren(*this);
+			addMixedText_(*dynamic_cast<LuaContent*>(luaAdapter_()));
 		}
-	} else {
+	} else if (NULL != pLuaType) {
 		/* a named complexType's own annotation, applied to the element's type
 		   table (no-op if the element already supplied a doc) */
-		LuaType * pLuaType = dynamic_cast<LuaType*>(luaAdapter_());
-		if (NULL != pLuaType)
-			pLuaType->Documentation(documentationOf_(pNode));
-		pNode->ParseChildren(*this);
+		pLuaType->Documentation(documentationOf_(pNode));
 	}
+	pNode->ParseChildren(*this);
+}
+
+/* the `string` text entry of a mixed type, unless an element has the key */
+void
+LuaProcessor::addMixedText_(LuaContent& rContent) {
+	const string name(XSD::Types::String().Name());
+	if (rContent.Has(name))
+		return;
+	unique_ptr<LuaType> pText(rContent.Type(name, 1));
+	pText->Builtin();
 }
 
 /* virtual */ void
@@ -600,6 +600,7 @@ LuaProcessor::parseType_(const XSD::Types::BaseType& rXSDType) {
 		LuaType * pLuaType = dynamic_cast<LuaType*>(luaAdapter_());
 		unique_ptr<LuaContent> pLuaContent(pLuaType->Content());
 		unique_ptr<LuaType> pLeaf(pLuaContent->Type(rXSDType.Name(), 1));
+		pLeaf->Builtin();
 		/* attach facets accumulated over the restriction chain, then reset */
 		pLeaf->Facets(facets_);
 		facets_.clear();
