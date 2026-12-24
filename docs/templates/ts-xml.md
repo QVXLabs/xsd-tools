@@ -20,7 +20,7 @@ combined stream goes to stdout with a leading `csplit` recipe.)
 - **node** + **typescript** — compiles under `tsc --strict`.
 - **fast-xml-parser** — `XMLParser` / `XMLBuilder` for parse and serialize.
 
-The harness pins these in `test/ts-xml/package.json` (fast-xml-parser 4.4.1,
+The harness pins these in `test/ts-xml/package.json` (fast-xml-parser 5.7.0,
 typescript 5.4.5). `test/ts-xml/tsconfig.json` targets **ES2019** — the oldest
 target the generated code supports — with `strict: true` and CommonJS modules.
 
@@ -29,16 +29,19 @@ target the generated code supports — with `strict: true` and CommonJS modules.
 - **`<Type>.ts`** — one `class <Type> extends Element` per type. Attributes and
   leaf text are optional strict fields (`_attr?: T`, `_text?: T`); attribute
   defaults are assigned in the constructor. Methods: `localName()`,
-  `marshalAttributes()` / `readAttributes()`, `marshalText()` / `readText()`
-  for leaves, and `validate()`.
+  `namespaceURI()` when the element is in a namespace, `childType()` when it
+  has child elements, `marshalAttributes()` / `readAttributes()`,
+  `marshalText()` / `readText()` for leaves, and `validate()`.
 - **`Element.ts`** — abstract base. Holds ordered `children` and a `factory`
   reference, and converts to/from the fast-xml-parser `preserveOrder` node shape
   (`toNode()` / `readNode()`). `FxpNode` is the node type; `ATTR_PREFIX` is
-  `"@_"`, `TEXT_KEY` is `"#text"`.
-- **`Factory.ts`** — the overridable `Factory`. `create(localName)` dispatches a
-  tag to a per-type `create<Type>()` (e.g. `createrecord()`). Subclass and
-  override a `create<Type>()` to inject a custom subtype; `unmarshal` routes all
-  element construction through it.
+  `"@_"`, `TEXT_KEY` is `"#text"`. It also holds the namespace runtime:
+  `NS_PREFIX` (namespace URI -> prefix) and `expandName()`, which resolves a
+  parsed name against the in-scope `xmlns` declarations.
+- **`Factory.ts`** — the overridable `Factory`. `create(type)` builds an element
+  by class name through a per-type `create<Type>()` (e.g. `createrecord()`).
+  Subclass and override a `create<Type>()` to inject a custom subtype;
+  `unmarshal` routes all element construction through it.
 - **`Document.ts`** — `Document` wraps an `XMLParser`/`XMLBuilder` pair with
   shared `FXP_OPTIONS` (`preserveOrder`, symmetric attribute prefix,
   `trimValues: false`, `suppressEmptyNode`) so marshal -> parse -> marshal is
@@ -51,9 +54,22 @@ Feature mapping:
   `throw new Error(...)` on violation; `readNode` calls `validate()` after a
   node is populated. Enumerations hoist a module-level `ReadonlySet`. Pattern
   facets are not enforced.
-- **Namespace** — when the schema has a `targetNamespace`, the document-root
-  class declares `xmlns:tns` in `marshalAttributes()` and reports its
-  `namespaceURI()`; locals are qualified only when their XSD form is.
+- **Namespace** — every namespace the schema uses gets a prefix: `tns` when
+  there is one, `ns1`..`nsN` (in URI order) when there are several. All are
+  declared on the document-root start tag. An element or attribute in a
+  namespace is written with its prefix; unqualified locals are written bare and
+  no default `xmlns` is emitted. An element class reports the namespace it is in
+  through `namespaceURI()`.
+- **Dispatch** — unmarshal resolves names by namespace URI and local name,
+  never by prefix: a document may bind any prefix, or a default namespace, to
+  the schema's URIs. fast-xml-parser does not resolve prefixes, so `readNode()`
+  tracks the `xmlns` declarations in scope. Each type maps its own child
+  elements to their classes in `childType()`, so two elements with one name
+  under different parents get their own types. `Document` does the same for the
+  global elements. An element in the wrong namespace, like any unknown element,
+  is skipped; an unknown document root makes `unmarshal()` return `undefined`.
+  Names are keyed in the form `{namespace}local`, or `local` outside a
+  namespace.
 - **base64 / hex** — `base64Binary` and `hexBinary` map to `Uint8Array`.
 - **Lists** — XSD list types map to typed arrays (`number[]`, `string[]`,
   `boolean[]`).
@@ -93,9 +109,16 @@ export class record extends Element {
 	localName(): string { return "record"; }
 	namespaceURI(): string | undefined { return "urn:example:phase0"; }
 
+	protected childType(name: string): string | undefined {
+		switch (name) {
+		case "count": return "count";
+		case "label": return "label";
+		}
+		return undefined;
+	}
+
 	protected marshalAttributes(): Record<string, string> {
 		const a: Record<string, string> = {};
-		a["xmlns:tns"] = "urn:example:phase0";
 		if (this._id !== undefined) a["id"] = this._id;
 		return a;
 	}
@@ -111,15 +134,24 @@ export class record extends Element {
 export class Factory {
 	protected createrecord(): record { return new record(); }
 	// ...createlabel(), createcount()...
-	create(localName: string): Element | undefined {
-		let e: Element | undefined;
-		if (localName === "record") e = this.createrecord();
-		else e = undefined;
+	create(type: string): Element | undefined {
+		const e = this.make(type);
 		if (e) e.factory = this;
 		return e;
 	}
+	private make(type: string): Element | undefined {
+		switch (type) {
+		case "record": return this.createrecord();
+		// ...
+		}
+		return undefined;
+	}
 }
 ```
+
+The document marshals as
+`<tns:record xmlns:tns="urn:example:phase0" id="r1"><label>...</label><count>...</count></tns:record>`:
+`label` and `count` are unqualified locals, so they are in no namespace.
 
 Marshal / unmarshal:
 
