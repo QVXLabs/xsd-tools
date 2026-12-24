@@ -77,11 +77,15 @@ def validate(self):
 
 ### Namespaces
 
-If the schema has a target namespace, the document-root element emits an
-`xmlns` (or `xmlns:<prefix>`) declaration on its open tag during marshalling;
-qualified elements are written with a synthesized prefix (`ns`, or `ns1`, `ns2`
-… for multiple URIs). Because parsing uses `feature_namespaces`, elements are
-matched by **(uri, localname)**, so the wire prefix is irrelevant on input.
+Every namespace the schema uses gets a synthesized prefix (`ns`, or `ns1`,
+`ns2` … for several URIs), and all of them are declared on each document-root
+start tag. An element or attribute in a namespace is written `prefix:name`. An
+unqualified local element (the XSD default, `elementFormDefault="unqualified"`)
+is in no namespace: it is written bare, and no default `xmlns` is emitted.
+
+Parsing uses `feature_namespaces`, and each element resolves its children and
+attributes by **(uri, localname)**, so the prefixes in the input do not matter
+and a name in the wrong namespace is rejected (`KeyError`).
 
 ## Example
 
@@ -108,7 +112,7 @@ Generate:
 xsdb python-sax record.xsd > record.py
 ```
 
-A generated class (note the root-level `xmlns` and the `id` attribute):
+A generated class (the document root passes the `xmlns` declarations in):
 
 ```python
 class xml_record(_xmlelement):
@@ -116,13 +120,14 @@ class xml_record(_xmlelement):
         _xmlelement.__init__(self)
         self._id = None
 
-    def marshal(self, stream):
-        stream.write('<record xmlns="urn:example:phase0"')
-        stream.write(' id="' + str(self._id) + '"')
+    def marshal(self, stream, xmlns=''):
+        stream.write('<ns:record' + xmlns)
+        if self._id is not None:
+            stream.write(' id="' + xml.sax.saxutils.escape(str(self._id), {'"': '&quot;'}) + '"')
         stream.write('>')
         for node in filter(lambda x: isinstance(x, _xmlelement), self.getContent()):
             node.marshal(stream)
-        stream.write('</record>')
+        stream.write('</ns:record>')
 
     def unmarshal(self, attributes, content):
         if "id" in attributes:
