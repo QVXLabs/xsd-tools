@@ -77,7 +77,9 @@ Most targets construct schema types through overridable factory methods, so cons
     the [capability map](docs/limitations.md) for the exact boundaries.
   * **CLI or library.** Use the `xsdb` command, or embed the generator in your
     own C++ via `XsdTools::Generate()`.
-  * **Open source.**
+  * **Open source, and your output is yours.** The tool is GPLv3; the code it
+    generates is not — use it in anything, commercial or not (see
+    [License](#license)).
 
 ### See it work ###
 [`examples/`](examples/) has a guided, end-to-end walkthrough — a small library
@@ -208,3 +210,15 @@ there does not fail the build.
 Set the install location at configure time
 (`-DCMAKE_INSTALL_PREFIX=/usr/local`); it is baked into the binary's template
 search path.
+
+### License ###
+
+xsd-tools itself — `xsdb`, the template engine and the templates — is free
+software under the **GNU GPL, version 3 or later** ([LICENSE.txt](LICENSE.txt)).
+
+**The code it generates is not GPL.** Generated output is yours: use it in
+anything, open or closed source, commercial or non-commercial, under whatever
+license you like, with no obligation to publish your code or credit xsd-tools.
+That is a formal exception to the GPL, spelled out in
+[LICENSE-EXCEPTION.txt](LICENSE-EXCEPTION.txt). The libraries generated code
+may call (expat, libb64, json-c, …) keep their own licenses.

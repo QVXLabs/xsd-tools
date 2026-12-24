@@ -45,6 +45,9 @@ All notable changes to xsd-tools are documented here. The format is based on
 - **`ElementId` enum** in `c-xml-expat` (`xml_ElementId`, `XML_ELMID_<name>`)
   and `cpp-xml-expat` (`xml::ElementId`, `ELMID_<name>`): the `parent` of an
   unmarshal callback, with `ELMID_document` for the document root.
+- **Generated-code license exception** (`LICENSE-EXCEPTION.txt`): the output of
+  xsd-tools is not covered by the GPL and may be used in any project,
+  commercial or non-commercial. The tool itself remains GPLv3-or-later.
 
 ### Security
 - Generated XML marshallers now escape string content and attribute values, and
