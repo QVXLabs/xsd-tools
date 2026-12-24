@@ -1,0 +1,62 @@
+[@lua -- Model setup shared by the json-c targets and their test drivers.
+
+	-- Sets the globals those templates read. `keywords`: identifiers to keep
+	-- clear of; `typeInfo`: XSD type -> target type; `listKind`: the `.type`
+	-- tag of a list type in `typeInfo`.
+	function jsonc_setup(keywords, typeInfo, listKind)
+		schema_assignIdents(keywords)
+		docType = schema_document()
+		rootIdent = docType.ident
+		elmTypes = schema_types()
+		schemaName = __SCHEMA_NAME__:gsub("_xsd$", "")
+		uniqueCTypes = {}
+		table.map(schema_builtinsUsed(), function(_, v)
+			local ctype = typeInfo[v]
+			uniqueCTypes[ctype] = ctype
+			if listKind == ctype.type then
+				local baseType = ctype.baseType()
+				uniqueCTypes[baseType] = baseType
+			end
+		end)
+		uniqueLists = table.filter(uniqueCTypes, function(_, v)
+			if listKind == v.type then return v end
+		end)
+		uniqueNonLists = table.filter(uniqueCTypes, function(_, v)
+			if listKind ~= v.type then return v end
+		end)
+	end
+
+	function hasChildren(node)
+		return #schema_children(node) > 0
+	end
+
+	-- A repeated child (maxOccurs > 1) serializes as a JSON array so every
+	-- sibling survives the round trip. That is the parent's choice, so a type
+	-- has one marshal function per form its parents use.
+	local function form(edge)
+		return schema_isArray(edge) and '_arr_' or '_'
+	end
+
+	-- name of the marshal function a parent uses for the child of `edge`
+	function jsonc_marshalFn(edge)
+		return 'marshal_'..edge.type.ident..form(edge)
+	end
+
+	-- fn(type, suffix, isArray) for every marshal function, in a fixed order
+	function jsonc_eachMarshalFn(fn)
+		local used = {}
+		local function note(node)
+			table.map(schema_children(node), function(_, edge)
+				used[edge.type] = used[edge.type] or {}
+				used[edge.type][form(edge)] = true
+			end)
+		end
+		note(docType)
+		table.map(elmTypes, function(_, node) note(node) end)
+		table.map(elmTypes, function(_, node)
+			table.map({'_', '_arr_'}, function(_, suffix)
+				if used[node][suffix] then fn(node, suffix, suffix == '_arr_') end
+			end)
+		end)
+	end
+]

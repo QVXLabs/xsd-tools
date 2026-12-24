@@ -140,7 +140,7 @@
 		return facets_narrowType(c_type_info[xsdType], facets, c_narrowMap, c_intTypes)
 	end
 
-	-- Reserved C identifiers passed to c_safeNames so wire names that collide
+	-- Reserved C identifiers passed to schema_assignIdents so wire names that collide
 	-- with a keyword or a bookkeeping struct member (eid_/Content) get a safe
 	-- .ident. Seeded here since the struct layout is target-specific.
 	c_keywords = {}

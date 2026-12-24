@@ -1,38 +1,11 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
-][@lua --include any shared 'helper' templates
+[@lua --include any shared 'helper' templates
 	return include 'shared/schemaEx'
 ][@lua --include facet helpers + xsd to c++ type mapping
 	include 'shared/facets'
+	include 'shared/jsonc'
 	return include 'includes/cpp-json-jsonc/cpp_type_info'
 ][@lua --generate helper globals
-	schema = schema.c_safeNames(cpp_keywords)
-	rootIdent = schema.types[schema.root].ident
-	function isArrayNode(n)
-		local mx = n.maxOccurs
-		return mx == 'unbounded' or (type(mx) == 'number' and mx > 1)
-	end
-	-- collapse orphaned duplicate/ref dependents (shared/schemaEx)
-	schema.canonicalizeDeps(isArrayNode)
-	uniqueXSDTypes = schema.uniqueTypes()
-	uniqueCTypes = {}
-	table.map(uniqueXSDTypes, function(_, v)
-		-- skip non-builtin names (see main template)
-		local ctype = cpp_type_info[v]
-		if ctype then
-			uniqueCTypes[ctype] = ctype
-			if 'cpp_list' == ctype.type then
-				local baseType = ctype.baseType()
-				uniqueCTypes[baseType] = baseType
-			end
-		end
-	end)
-	-- typeSansRoot in dependency order so child Tst objects precede parents
-	depOrder = schema.sortDependencies()
-	typeSansRoot = table.filter(depOrder, function(k,v) return v.name ~= schema.root and v or nil end)
-][@lua -- create friendly root schema name
-	schemaName = schema.types[schema.root].name:gsub("_xsd$", "")
+	jsonc_setup(cpp_keywords, cpp_type_info, 'cpp_list')
 ]
 #include <cstdio>
 #include <cstring>
@@ -42,18 +15,18 @@
 
 [@lua -- output test data: one <name>Tst instance per type, fields assigned
 	local outbuf = stringBuffer:new()
-	local ID = 1
-	table.map(typeSansRoot, function(_, node)
+	table.map(elmTypes, function(ID, node)
+		local attrs, text = schema_attrs(node), schema_text(node)
 		outbuf:append('static json_'..node.ident..' make_'..node.ident..'Tst() {\n')
 		outbuf:append('\tjson_'..node.ident..' o;\n')
-		local hasMembers = next(node.attributes) or next(node.content)
-		if next(node.dependents) or not hasMembers then
+		local hasMembers = next(attrs) or text
+		if hasChildren(node) or not hasMembers then
 			outbuf:append('\to.eid_ = '..tostring(ID)..';\n')
 		end
-		local prcssType = function(ncname, xsdType)
+		local prcssType = function(_, xsdType)
 			local cpp = cpp_narrowType(xsdType.type, xsdType.facets)
 			-- attributes address their .ident member; content uses "Content"
-			local member = xsdType.ident or ncname
+			local member = xsdType.ident or 'Content'
 			local lhs = cpp.buildVar('o.', member)
 			if 'cpp_list' == cpp.type then
 				outbuf:append('\t'..lhs..' = '..cpp.cpp_type.name()..' '..cpp.test.assign()..';\n')
@@ -63,15 +36,14 @@
 				outbuf:append('\t'..lhs..' = '..cpp.test.assign(xsdType.facets)..';\n')
 			end
 		end
-		table.map(node.attributes, prcssType)
-		if next(node.content) then
-			prcssType("Content", node.content)
+		table.map(attrs, prcssType)
+		if text then
+			prcssType(nil, text)
 		end
 		outbuf:append('\treturn o;\n}\n')
-		ID = ID + 1
 	end)
 	-- materialize the instances once
-	table.map(typeSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		outbuf:append('static const json_'..node.ident..' '..node.ident..'Tst = make_'..node.ident..'Tst();\n')
 	end)
 	return outbuf:str()
@@ -79,17 +51,18 @@
 
 [@lua -- output unmarshal callbacks (assert round-tripped fields match)
 	local outbuf = stringBuffer:new()
-	table.map(typeSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		outbuf:append('static void unmarshal_'..node.ident..'(json_marshaller* pMarshaller, const json_'..node.ident..'* pObj, uint32_t parent) {\n')
 		outbuf:append('\t(void)pMarshaller; (void)parent; (void)pObj;\n')
-		local prcssType = function(ncname, xsdtype)
+		local text = schema_text(node)
+		local prcssType = function(_, xsdtype)
 			local cpp = cpp_narrowType(xsdtype.type, xsdtype.facets)
-			local member = xsdtype.ident or ncname
+			local member = xsdtype.ident or 'Content'
 			outbuf:append(cpp.test.assert(cpp.buildVar('pObj->', member), cpp.buildVar(node.ident..'Tst.', member)))
 		end
-		table.map(node.attributes, prcssType)
-		if next(node.content) then
-			prcssType("Content", node.content)
+		table.map(schema_attrs(node), prcssType)
+		if text then
+			prcssType(nil, text)
 		end
 		outbuf:append('}\n')
 	end)
@@ -105,13 +78,13 @@ static int g_destroyCnt = 0;
 [@lua -- build the override Factory subclass
 	local outbuf = stringBuffer:new()
 	-- one instrumented subtype per complex type that counts its own destruction
-	table.map(typeSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		outbuf:append('struct Counting_'..node.ident..' : json_'..node.ident..' {\n')
 		outbuf:append('\t~Counting_'..node.ident..'() override { ++g_destroyCnt; }\n')
 		outbuf:append('};\n')
 	end)
 	outbuf:append('class CountingFactory : public Factory {\npublic:\n')
-	table.map(typeSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		outbuf:append('\tstd::unique_ptr<json_'..node.ident..'> create_'..node.ident..'() const override {\n')
 		outbuf:append('\t\t++g_createCnt;\n')
 		outbuf:append('\t\treturn std::unique_ptr<json_'..node.ident..'>(new Counting_'..node.ident..'());\n\t}\n')
@@ -124,7 +97,7 @@ int main() {
 	json_marshaller mrshllr;
 [@lua --assign unmarshal callbacks
 	local tbl = {}
-	table.map(typeSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		table.insert(tbl, '\tmrshllr.unmarshal_'..node.ident..' = unmarshal_'..node.ident..';')
 	end)
 	return table.concat(tbl, '\n')
@@ -133,7 +106,7 @@ int main() {
 	/* test marshalling */
 [@lua --output marshalling start + statements
 	local outbuf = stringBuffer:new()
-	local rootHasDeps = next(schema.types[schema.root].dependents)
+	local rootHasDeps = hasChildren(docType)
 	-- the entry returns the document's callback struct (by value)
 	if rootHasDeps then
 		outbuf:append('\tjson_marshal_'..rootIdent
@@ -147,8 +120,9 @@ int main() {
 	local seqId = 0
 	local onPath = {}
 	local function marshalChildren(parentVar, node)
-		table.map(node.dependents, function(_, child)
-			if next(child.dependents) then
+		table.map(schema_children(node), function(_, edge)
+			local child = edge.type
+			if hasChildren(child) then
 				if (onPath[child.ident] or 0) >= 2 then return end
 				onPath[child.ident] = (onPath[child.ident] or 0) + 1
 				seqId = seqId + 1
@@ -165,7 +139,7 @@ int main() {
 		end)
 	end
 	if rootHasDeps then
-		marshalChildren('ret0', schema.types[schema.root])
+		marshalChildren('ret0', docType)
 	end
 	return outbuf:str()
 ]	json_buffer output = json_marshal_flush(mrshllr, true);
@@ -176,7 +150,7 @@ int main() {
 	CountingFactory overrides;
 	json_unmarshal_ex(mrshllr, output, true, overrides);
 [@lua -- assert the override path ran (skip when schema has no elements)
-	if next(typeSansRoot) then
+	if next(elmTypes) then
 		return table.concat({
 			'\tassert(g_createCnt > 0);\n',
 			'\tassert(g_createCnt == g_destroyCnt);\n',
