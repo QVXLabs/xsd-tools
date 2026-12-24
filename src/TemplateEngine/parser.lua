@@ -57,6 +57,7 @@ function parser:new(obj)
 		stringBuffer=_G.stringBuffer, 
 		schema=_G.schema,
 		dbgPrint=_G.print,
+		error=_G.error,
 		sdbm_hash=_G.sdbm_hash,
 		__SCHEMA_NAME__=_G.__SCHEMA_NAME__,
 		__CMD_ARGS__=_G.__CMD_ARGS__,

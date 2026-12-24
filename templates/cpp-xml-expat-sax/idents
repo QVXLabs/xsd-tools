@@ -1,0 +1,130 @@
+[@lua -- Identifier assignment and field model shared by the cpp-xml-expat
+	-- binding and its -test driver, which must agree on every generated name.
+	include 'includes/cpp-xml-expat/keywords'
+	schema = schema.c_safeNames(CPP_KEYWORDS, CPP_TYPE_NAMES)
+	-- the synthetic schema root is the document scope
+	schema.types[schema.root].ident = 'document'
+	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
+	-- representative (shared/schemaEx)
+	schema.canonicalizeDeps()
+
+	function sortedKeys(tbl)
+		local keys = {}
+		table.map(tbl, function(k) keys[#keys + 1] = k end)
+		table.sort(keys)
+		return keys
+	end
+	-- the elements of `nodes` once each, without the schema root
+	function uniqueElements(nodes)
+		local seen, out = {}, {}
+		table.map(nodes, function(_, node)
+			if node == schema.types[schema.root] or not node.ident
+					or seen[node.ident] then
+				return
+			end
+			seen[node.ident] = true
+			out[#out + 1] = node
+		end)
+		return out
+	end
+	-- children of an element once each, by identifier
+	function children(node)
+		local out = uniqueElements(node.dependents)
+		table.sort(out, function(a, b) return a.ident < b.ident end)
+		return out
+	end
+
+	-- One attribute, or the text content, of an element:
+	--   shape     'scalar' | 'str' | 'bin' | 'list' | 'strlist' | 'binlist'
+	--   t         scalar descriptor (of the items, for a list)
+	--   mem, cnt  member names; cnt only for the shapes that carry a count
+	--   byPtr     a scalar held by pointer, NULL when absent
+	--   ptrType   member/parameter type of the value
+	local listShape = {str = 'strlist', bin = 'binlist'}
+	local scalarShape = {str = 'str', bin = 'bin'}
+	local function makeField(xsdType, facets, ident, countIdent, hasValue)
+		local t = cpp_typeOf(xsdType, facets)
+		local f = {facets = facets, ident = ident}
+		if t.kind == 'list' then
+			f.t, f.shape = t.base, listShape[t.base.kind] or 'list'
+		else
+			f.t, f.shape = t, scalarShape[t.kind] or 'scalar'
+		end
+		f.byPtr = f.shape == 'scalar' and not hasValue
+		f.mem = ident..'_'
+		if f.shape ~= 'scalar' and f.shape ~= 'str' then
+			f.cnt = countIdent..'_'
+		end
+		f.ptrType = ({
+			scalar = f.byPtr and ('const '..f.t.ctype..'*') or f.t.ctype,
+			str = 'const char*',
+			bin = 'const uint8_t*',
+			list = 'const '..f.t.ctype..'*',
+			strlist = 'const char* const*',
+			binlist = 'const ::'..cns..'::Binary*',
+		})[f.shape]
+		return f
+	end
+
+	-- Fields of a node's attributes in wire-name order, which is the order of
+	-- the constructor and create_<name> parameters. `optional` attributes are
+	-- omitted when their pointer is NULL.
+	local attrFields = {}
+	function nodeAttrs(node)
+		if attrFields[node] then return attrFields[node] end
+		local taken = {}
+		table.map(CPP_KEYWORDS, function(k) taken[k] = true end)
+		table.map(node.attributes, function(_, a) taken[a.ident] = true end)
+		local out = {}
+		table.map(sortedKeys(node.attributes), function(_, name)
+			local a = node.attributes[name]
+			local hasValue = attrHasValue(a)
+			local f = makeField(a.type, a.facets, a.ident, a.ident..'Count',
+				hasValue)
+			if f.cnt then
+				f.cnt = schema.sanitizeIdent(a.ident..'Count', taken)..'_'
+			end
+			f.name, f.a, f.optional = name, a, not hasValue
+			out[#out + 1] = f
+		end)
+		attrFields[node] = out
+		return out
+	end
+
+	-- Field of a node's text content, nil without content. A scalar is always
+	-- a plain value.
+	function contentField(node)
+		if not next(node.content) then return nil end
+		return makeField(node.content.type, node.content.facets, 'content',
+			'contentCount', true)
+	end
+
+	-- Constructor / create_<name> parameters of a node: {type, name} pairs
+	function nodeParams(node)
+		local out = {}
+		table.map(nodeAttrs(node), function(_, f)
+			out[#out + 1] = {f.ptrType, f.ident}
+			if f.cnt then out[#out + 1] = {'std::size_t', f.cnt:sub(1, -2)} end
+		end)
+		return out
+	end
+
+	-- Marshaller::<scope>, the marshal scope of each element with children.
+	-- Named after the element unless a Marshaller member has that name.
+	local taken = {}
+	table.map(CPP_MARSHALLER_NAMES, function(k) taken[k] = true end)
+	local nodes = {}
+	table.map(schema.types, function(_, node)
+		if node.name ~= schema.root then
+			nodes[#nodes + 1] = node
+			taken['open_'..node.ident..'_'] = true
+		end
+	end)
+	table.sort(nodes, function(a, b) return a.ident < b.ident end)
+	table.map(nodes, function(_, node)
+		if next(node.dependents) then
+			node.scope = schema.sanitizeIdent(node.ident, taken)
+		end
+	end)
+	schema.types[schema.root].scope = 'Document'
+]

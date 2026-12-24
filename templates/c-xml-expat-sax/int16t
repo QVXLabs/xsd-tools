@@ -29,7 +29,7 @@
 			marshal = {
 				definition = function() 
 					return table.concat({
-						'void\nmarshal_int16t_(xml_marshaller* pMarshaller, xml_cstr* pOutStr, const int16_t val) {\n',
+						CNS, '_NO_UNUSED_WARNING\nstatic void\nmarshal_int16t_(', cns, '_marshaller* pMarshaller, ', cns, '_cstr* pOutStr, const int16_t val) {\n',
 						'\tchar valBuf[16];\n',
 						'\tconst int n = snprintf(valBuf, sizeof(valBuf), "%hd", val);\n',
 						'\tcstr_appendN_(pMarshaller, pOutStr, valBuf, n > 0 ? (uint32_t)n : 0);\n',

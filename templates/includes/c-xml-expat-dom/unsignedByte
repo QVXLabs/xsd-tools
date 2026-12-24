@@ -12,7 +12,7 @@ function unsignedByte:new(typeFactory, typedef)
 end
 
 function unsignedByte:typeName()
-   return ("xml_unsignedByte")
+   return cname("unsignedByte")
 end
 
 function unsignedByte:inlineScalar()

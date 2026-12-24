@@ -12,7 +12,7 @@ function unsignedShort:new(typeFactory, typedef)
 end
 
 function unsignedShort:typeName()
-   return ("xml_unsignedShort")
+   return cname("unsignedShort")
 end
 
 function unsignedShort:inlineScalar()

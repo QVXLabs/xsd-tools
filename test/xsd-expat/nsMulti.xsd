@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Two XML namespaces in one binding: namespace A imports B and references
+     B's global `address` by ref=, while A declares its own same-shaped local
+     `address`. `code` is a namespace-qualified attribute. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:shop="urn:example:shop"
+           xmlns:geo="urn:example:geo"
+           targetNamespace="urn:example:shop"
+           elementFormDefault="qualified">
+  <xs:import namespace="urn:example:geo"
+             schemaLocation="include/nsMultiGeo.xsd"/>
+  <xs:element name="order">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="address">
+          <xs:complexType>
+            <xs:attribute name="city" type="xs:string" use="required"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="shipTo">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element ref="geo:address"/>
+            </xs:sequence>
+            <xs:attribute name="code" type="xs:unsignedInt" form="qualified"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

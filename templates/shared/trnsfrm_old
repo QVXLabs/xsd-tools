@@ -60,6 +60,7 @@ function trnsfrm_oldFmt(tbl)
 		for an, av in pairs(node.attributes or {}) do
 			attrs[#attrs + 1] =
 				an..'='..(av.type or '')..'#'..facetSig_(av.facets)
+				..(av.qualified and '@'..(av.namespace or '') or '')
 		end
 		table.sort(attrs)
 		local deps = {}
@@ -67,7 +68,10 @@ function trnsfrm_oldFmt(tbl)
 			deps[#deps + 1] = dn..':'..typeSig_(dv)
 		end
 		table.sort(deps)
-		local sig = '{c='..((node.content and node.content.type) or '')
+		-- the XML namespace is part of a type's identity: same-shaped elements
+		-- of two namespaces must not merge into one type.
+		local sig = '{'..(node.namespace and 'n='..node.namespace..';' or '')
+			..'c='..((node.content and node.content.type) or '')
 			..'|cf='..facetSig_(node.content and node.content.facets)
 			..';a='..table.concat(attrs, ',')
 			..';d='..table.concat(deps, ',')..'}'
@@ -177,7 +181,11 @@ function trnsfrm_oldFmt(tbl)
 					-- wire name is the element's real NCName (k) and is kept
 					-- verbatim (A); the disambiguated registry key is the code-
 					-- identifier basis, resolved to `.ident` in schemaEx.
-					local child = { name = k }
+					-- effective XML namespace: the targetNamespace when the
+					-- element is qualified or global, else nil (no namespace).
+					local child = { name = k, namespace =
+						(v.qualified or outTbl == outTblRoot.types[__SCHEMA_NAME__])
+							and v.namespace or nil }
 					-- register before descending so a deeper recursive ref to
 					-- this name resolves to this very node.
 					local childScope = setmetatable(

@@ -3,26 +3,26 @@
 		type = 'c_type',
 		c_type = {
 			name = function() 
-				return 'xml_hex'
+				return cns..'_hex'
 			end,
 			definition = function() 
 				return table.concat({
 					'typedef struct {\n',
 					'\tuint8_t*\tpBuffer_;\n',
 					'\tuint32_t\tsize_;\n',
-					'} xml_hex;\n',
+					'} ', cns, '_hex;\n',
 				})
 			end,
 			statement = function(varName) 
 				return table.concat({
-					'xml_hex\t', varName, '_;\n',
+					cns, '_hex\t', varName, '_;\n',
 				})
 			end,
 		},
 		delete = {
 			definition = function() 
 				return table.concat({
-					'static void\ndestroy_xmlhex_(xml_marshaller* pMarshaller, xml_hex* pObj) {\n',
+					'static void\ndestroy_xmlhex_(', cns, '_marshaller* pMarshaller, ', cns, '_hex* pObj) {\n',
 					'\tif(pObj->pBuffer_) { \n',
 					'\tpObj->pBuffer_ = pMarshaller->realloc(pMarshaller, pObj->pBuffer_, 0);\n',
 					'\t}\n',
@@ -38,11 +38,14 @@
 		buildVar = function(obj, member) 
 			return table.concat({obj,member,'_'})
 		end,
+		nullPtr = function(obj)
+			return obj..'.pBuffer_'
+		end,
 		binding = {
 			marshal = {
 				definition = function() 
 					return table.concat({
-						'static void\nmarshal_xmlhex_(xml_marshaller* pMarshaller, xml_buffer* restrict pOutBuffer, const xml_hex* restrict pObj) {\n',
+						'static void\nmarshal_xmlhex_(', cns, '_marshaller* pMarshaller, ', cns, '_buffer* restrict pOutBuffer, const ', cns, '_hex* restrict pObj) {\n',
 						'\tunsigned ndx;\n',
 						'\tstatic const char hexTbl[] = { \'0\', \'1\', \'2\', \'3\', \'4\', \'5\', \'6\', \'7\', \'8\', \'9\', \'A\', \'B\', \'C\', \'D\', \'E\', \'F\' };\n',
 						'\tuint8_t* pHexBuf = pMarshaller->realloc(pMarshaller, NULL, (pObj->size_ * 2) + 1);\n',
@@ -65,7 +68,7 @@
 			unmarshal = {
 				definition = function() 
 					return table.concat({
-						'static void\nunmarshal_xmlhex_(xml_marshaller* pMarshaller, const char* restrict pContent, xml_hex* restrict pObj) {\n',
+						'static void\nunmarshal_xmlhex_(', cns, '_marshaller* pMarshaller, const char* restrict pContent, ', cns, '_hex* restrict pObj) {\n',
 						-- Lenient decode: non-hex characters are skipped and a
 						-- trailing odd nibble is discarded (size_ reflects only the
 						-- fully decoded byte count).

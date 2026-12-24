@@ -15,6 +15,12 @@ restriction **facets** (enforced in generated code), `xs:include` and
 `xs:import` (same- and cross-namespace), namespaces / `targetNamespace` /
 `elementFormDefault`, and `xs:documentation` (emitted as comments).
 
+How strictly a namespace is checked on input is up to the target. The three
+expat targets (`c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`) match every
+element and attribute on its namespace URI and local name — across several
+namespaces when the schema `xs:import`s them — and do not accept a name in the
+wrong namespace. See each target's page under `docs/templates/`.
+
 ## Parsed but ignored (no effect on generated code)
 
 These are accepted so real schemas that contain them work, but they don't

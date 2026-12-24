@@ -2,19 +2,27 @@
 -- E3b namespace emission for the DOM target. All behavior is gated on a node's
 -- `namespace` field being present; non-namespaced schemas hit none of this and
 -- emit byte-identical output. Pure functions, mirroring shared/facets.
+include 'shared/xmlns'
 
--- Deterministic prefix for a target-namespace URI. The XSD source prefix is not
--- in the model, so synthesize a stable one keyed by URI string; the same URI
--- always maps to the same prefix across marshal/parse/test, keeping the
--- round-trip self-consistent. Single-target schemas get a single "ns" prefix;
--- additional URIs (future xs:import) sort by URI for a stable nsN suffix.
-local _nsPrefixCache = nil
+-- A global element is in the targetNamespace whatever elementFormDefault says.
+-- Mark it qualified so one rule (xmlns_attrNS) names elements and attributes.
+function c_nsQualifyGlobals(XSDDoc)
+   table.map(XSDDoc, function(_, typedef)
+      if typedef.namespace then typedef.qualified = true end
+   end)
+   return XSDDoc
+end
+
+-- Prefix per namespace URI in use (shared/xmlns: "ns" for one, ns1..nsN for
+-- several), plus the sorted URIs. The XSD source prefixes are not in the model.
+local _nsPrefixCache, _nsSorted = nil, nil
 local function _nsPrefixMap()
-   if _nsPrefixCache then return _nsPrefixCache end
+   if _nsPrefixCache then return _nsPrefixCache, _nsSorted end
    local uris = {}
    local function collect(node)
       if type(node) ~= 'table' then return end
-      if node.namespace then uris[node.namespace] = true end
+      local ns = xmlns_attrNS(node)
+      if ns then uris[ns] = true end
       if node.content then
          table.map(node.content, function(_, child) collect(child) end)
       end
@@ -25,40 +33,23 @@ local function _nsPrefixMap()
       end
    end
    table.map(schema, function(_, v) collect(v) end)
-   local sorted = {}
-   table.map(uris, function(uri, _) sorted[#sorted + 1] = uri end)
-   table.sort(sorted)
-   _nsPrefixCache = {}
-   for i, uri in ipairs(sorted) do
-      _nsPrefixCache[uri] = (#sorted == 1) and "ns" or ("ns" .. i)
-   end
-   return _nsPrefixCache
+   _nsPrefixCache, _nsSorted = xmlns_prefixes(uris, "ns")
+   return _nsPrefixCache, _nsSorted
 end
 
-function c_nsPrefix(uri)
-   return _nsPrefixMap()[uri]
-end
-
--- Tag name as emitted on the wire: qualified nodes carry a prefix, otherwise
--- the bare local name (default-ns form, declared via xmlns on the root).
+-- Name as marshalled: `prefix:local` when qualified, else the bare local name.
 function c_nsTagName(localName, typedef)
-   if typedef and typedef.namespace and typedef.qualified then
-      return c_nsPrefix(typedef.namespace) .. ":" .. localName
-   end
-   return localName
+   return xmlns_qname(_nsPrefixMap(), typedef and xmlns_attrNS(typedef), localName)
 end
 
--- xmlns declaration(s) for a root element's open tag (after "<tag"). Empty when
--- the root carries no namespace. A qualified root binds its synthesized prefix;
--- an unqualified root binds the default xmlns to the target URI so its bare
--- child tags inherit it. Both the marshal body and the -test driver place this
--- inside a C string literal, so the quotes are backslash-escaped.
-function c_nsRootDecl(typedef)
-   if not (typedef and typedef.namespace) then return "" end
-   if typedef.qualified then
-      return (" xmlns:%s=\\\"%s\\\""):format(
-         c_nsPrefix(typedef.namespace), typedef.namespace)
-   end
-   return (" xmlns=\\\"%s\\\""):format(typedef.namespace)
+-- Name as the namespace-aware parser reports it: `uri:local` when qualified.
+function c_nsExpatName(localName, typedef)
+   return xmlns_expatName(xmlns_attrNS(typedef), localName)
+end
+
+-- xmlns declarations of every namespace, for the document-root start tag.
+-- Placed inside a C string literal, so the quotes are backslash-escaped.
+function c_nsRootDecl()
+   return (xmlns_decls(_nsPrefixMap()):gsub('"', '\\"'))
 end
 ]

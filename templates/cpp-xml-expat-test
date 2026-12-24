@@ -1,133 +1,311 @@
-[@lua include 'shared/trnsfrm_old'; schema = trnsfrm_oldFmt(schema)
-][@lua return include 'shared/schemaEx'
-][@lua include 'shared/facets'
-][@lua return include 'cpp-xml-expat-sax/cpp_type_info'
-][@lua include 'includes/cpp-xml-expat/keywords'
-	-- same keyword set as the binding template so idents (class/member names)
-	-- agree between the two translation units.
-	schema = schema.c_safeNames(CPP_KEYWORDS)
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx); mirrors the binding template.
-	schema.canonicalizeDeps()
-	depOrder = schema.sortDependencies()
-	typeSansRoot = table.filter(schema.types,
-		function(k, v) return v.name ~= schema.root and v or nil end)
-	-- mirror the binding template: an optional attribute with no default/fixed
-	-- is a unique_ptr<T> field, so the test driver resets/derefs it.
-	function attrNullable(a)
-		return (a.use == nil or a.use == 'optional')
-			and not a.default and not a.fixed
+[@lua --include and transform old format
+	include 'shared/trnsfrm_old'
+	schema = trnsfrm_oldFmt(schema)
+	include 'shared/schemaEx'
+	include 'shared/facets'
+	include 'cpp-xml-expat-sax/cpp_type_info'
+][@lua -- handle custom template arguments
+	if __CMD_ARGS__["-h"] then
+		dbgPrint("Optional arguments for cpp-xml-expat-test template")
+		dbgPrint(CNAMESPACE_HELP)
+		os.exit()
 	end
-][@lua schemaName = schema.types[schema.root].name:gsub("_xsd$", "")
+][@lua -- the identifier assignment of the cpp-xml-expat template
+	include 'cpp-xml-expat-sax/idents'
+	rootNode = schema.types[schema.root]
+	schemaName = rootNode.name:gsub("_xsd$", "")
+	ns = '::'..cns..'::'
+	-- every element once
+	elements = uniqueElements(schema.sortDependencies())
+][@lua -- one sample object per element, and the data its pointers refer to
+	local data, objects, contents = stringBuffer:new(), stringBuffer:new(),
+		stringBuffer:new()
+	local words = {'arch', 'Ancestor', 'Interaction', 'Productivity', 'Jelly',
+		'Glue', 'Way'}
+	-- a facet-respecting value of scalar type t
+	local function sampleScalar(t, facets)
+		if t.kind == 'str' then
+			return cppStr(facets_sampleString(facets) or words[math.random(#words)])
+		elseif t.kind == 'bool' then
+			return math.random(0, 1) == 1 and 'true' or 'false'
+		elseif t.kind == 'int' then
+			local v = facets_sampleInt(facets)
+			return v and cppIntLiteral(v, true)
+				or tostring(math.random(0, 2 ^ math.min(t.bits - 1, 30) - 1))
+		end
+		local f = facets or {}
+		local v = tonumber(f.enumeration and f.enumeration[1])
+			or tonumber(f.minInclusive) or tonumber(f.maxInclusive)
+		local lo, hi = tonumber(f.minExclusive), tonumber(f.maxExclusive)
+		if not v and lo then v = hi and (lo + hi) / 2 or lo + 1 end
+		if not v and hi then v = hi - 1 end
+		return tostring(v or math.random(0, 2000) / 2)
+	end
+	-- item count of a list or binary that satisfies its length facets
+	local function sampleCount(facets)
+		local n = math.random(1, 3)
+		table.map(facets_checks(facets), function(_, c)
+			if c.kind ~= 'length' then return end
+			n = c.exact or math.max(c.min or 0, n)
+			if c.max and n > c.max then n = c.max end
+		end)
+		return n
+	end
+	local seq = 0
+	local function static(ctype, init, isArray)
+		seq = seq + 1
+		data:append('static const '..ctype..' v'..seq..(isArray and '[]' or '')
+			..' = '..init..';\n')
+		return 'v'..seq
+	end
+	-- `n` values from sample(), braced; an array can't be empty
+	local function braced(n, sample)
+		local items = {}
+		for i = 1, math.max(n, 1) do items[i] = sample() end
+		return '{'..table.concat(items, ', ')..'}'
+	end
+	local function sampleBytes(n)
+		return static('uint8_t', braced(n, function()
+			return tostring(math.random(0, 255))
+		end), true)
+	end
+	-- the value of field f and, for the counted shapes, its item count
+	local function sampleField(f)
+		local t = f.t
+		if f.shape == 'scalar' then
+			local v = sampleScalar(t, f.facets)
+			return f.byPtr and '&'..static(t.ctype, v) or v
+		elseif f.shape == 'str' then
+			return sampleScalar(t, f.facets)
+		end
+		local n = sampleCount(f.facets)
+		if f.shape == 'bin' then
+			return sampleBytes(n), n
+		elseif f.shape == 'list' then
+			return static(t.ctype, braced(n, function()
+				return sampleScalar(t)
+			end), true), n
+		elseif f.shape == 'strlist' then
+			return static('char* const', braced(n, function()
+				return sampleScalar(t)
+			end), true), n
+		end
+		return static(ns..'Binary', braced(n, function()
+			local size = math.random(1, 4)
+			return '{'..sampleBytes(size)..', '..size..'}'
+		end), true), n
+	end
+	-- every other optional attribute is left out
+	local absent = true
+	table.map(elements, function(i, node)
+		node.var = 'o'..i
+		node.present = {}
+		local args = {}
+		table.map(nodeAttrs(node), function(_, f)
+			if f.optional then absent = not absent end
+			node.present[f] = not (f.optional and absent)
+			local value, count = 'nullptr', 0
+			if node.present[f] then value, count = sampleField(f) end
+			args[#args + 1] = value
+			if f.cnt then args[#args + 1] = tostring(count) end
+		end)
+		objects:append('static '..ns..node.ident..' '..node.var
+			..(#args > 0 and '('..table.concat(args, ', ')..')' or '')..';\n')
+		local content = contentField(node)
+		if content then
+			local value, count = sampleField(content)
+			contents:append('\t'..node.var..'.content_ = '..value..';\n')
+			if content.cnt then
+				contents:append('\t'..node.var..'.contentCount_ = '..count..';\n')
+			end
+		end
+	end)
+	sampleData, sampleObjects, sampleContents =
+		data:str(), objects:str(), contents:str()
+][@lua -- the checks of each unmarshal hook
+	local out = stringBuffer:new()
+	usedSame = {}
+	-- the elements a hook may name as `parent`
+	local parents = {}
+	table.map(schema.types, function(_, parent)
+		table.map(parent.dependents, function(_, child)
+			parents[child.ident] = parents[child.ident] or {}
+			parents[child.ident][ns..'ELMID_'..parent.ident..' == parent'] = true
+		end)
+	end)
+	-- condition that field f of `obj` equals that of the sample
+	local function sameField(node, f, present)
+		local got, want = 'obj->'..f.mem, node.var..'.'..f.mem
+		if not present then return '!'..got end
+		if f.shape == 'scalar' then
+			if f.byPtr then return got..' && *'..got..' == *'..want end
+			return got..' == '..want
+		elseif f.shape == 'str' then
+			return got..' && !std::strcmp('..got..', '..want..')'
+		end
+		usedSame[f.shape] = true
+		return got..' && obj->'..f.cnt..' == '..node.var..'.'..f.cnt..' && same('
+			..got..', '..want..', '..node.var..'.'..f.cnt..')'
+	end
+	table.map(elements, function(_, node)
+		local name = node.ident
+		local content = contentField(node)
+		local usesObj = content or #nodeAttrs(node) > 0
+		out:append('\tvoid on_'..name..'(const '..ns..name..'*'
+			..(usesObj and ' obj' or '')..', '..ns
+			..'ElementId parent) override {\n\t\t++delivered;\n')
+		local function check(cond, what)
+			out:append('\t\tcheck('..cond..', '..cppStr(name..': '..what)..');\n')
+		end
+		check(table.concat(sortedKeys(parents[name] or {['false'] = true}), ' || '),
+			'parent')
+		table.map(nodeAttrs(node), function(_, f)
+			check(sameField(node, f, node.present[f]), f.name)
+		end)
+		if content then check(sameField(node, content, true), 'content') end
+		out:append('\t}\n')
+	end)
+	hooks = out:str()
+][@lua -- one round trip per document (global element)
+	local out = stringBuffer:new()
+	-- Marshal depth-first through the scopes. A recursive type is its own
+	-- ancestor; cap re-entry at twice per active path so the recursion edge is
+	-- exercised while the document stays finite.
+	local seq, onPath = 0, {}
+	-- marshal calls emitted: each must come back through a hook
+	marshalCalls = 0
+	local function marshalChild(scopeVar, child)
+		local call = scopeVar..'.marshal_'..child.ident..'('..child.var..');\n'
+		if not child.scope then
+			marshalCalls = marshalCalls + 1
+			out:append('\t\t'..call)
+			return
+		end
+		if (onPath[child.ident] or 0) >= 2 then return end
+		onPath[child.ident] = (onPath[child.ident] or 0) + 1
+		marshalCalls = marshalCalls + 1
+		seq = seq + 1
+		local v = 's'..seq
+		out:append('\t\tconst '..ns..'Marshaller::'..child.scope..' '..v..' = '
+			..call)
+		table.map(children(child), function(_, grandchild)
+			marshalChild(v, grandchild)
+		end)
+		onPath[child.ident] = onPath[child.ident] - 1
+	end
+	table.map(children(rootNode), function(_, docRoot)
+		out:append('\t{\n\t\t'..ns..'Marshaller m(&factory);\n'
+			..'\t\tconst '..ns..'Marshaller::Document s0 = m.marshalBegin();\n')
+		marshalChild('s0', docRoot)
+		out:append('\t\troundTrip(factory, m);\n\t}\n')
+	end)
+	roundTrips = out:str()
 ]/* This file was generated by xsdb */
 #include <cstdio>
 #include <cstdlib>
-#include "xml_[@lua return schemaName].h"
+#include <cstring>
+#include <string>
+#include "[@lua return cns]_[@lua return schemaName].h"
 
-using namespace xml;
+/* blocks handed out by countingRealloc and not yet returned, and the calls made */
+static long liveBlocks = 0;
+static unsigned long reallocCalls = 0;
+/* elements delivered to the unmarshal hooks */
+static unsigned long delivered = 0;
+static unsigned long failures = 0;
 
-/* Build a fixed test instance per element type. */
-[@lua
-	local outbuf = stringBuffer:new()
-	table.map(typeSansRoot, function(_, node)
-		-- attributes are const, so construct via the value ctor; the binding
-		-- template orders ctor params by sorted attribute name, so sort here too
-		-- to keep the positional call in agreement. content is assigned after.
-		local names = {}
-		table.map(node.attributes, function(name, _)
-			names[#names + 1] = name
-		end)
-		table.sort(names)
-		local args = {}
-		for i = 1, #names do
-			local a = node.attributes[names[i]]
-			local ct = cpp_narrowCType(a.type, a.facets)
-			args[#args + 1] = attrNullable(a)
-				and ('std::unique_ptr<'..ct.cppType()..'>(new '..ct.cppType()
-					..'('..ct.test.assign(a.facets)..'))')
-				or ct.test.assign(a.facets)
-		end
-		outbuf:append('static '..node.ident..'\nmake_'..node.ident..'() {\n')
-		if #args > 0 then
-			outbuf:append('\t'..node.ident..' o('..table.concat(args, ', ')
-				..');\n')
-		else
-			outbuf:append('\t'..node.ident..' o;\n')
-		end
-		if next(node.content) then
-			local ct = cpp_narrowCType(node.content.type, node.content.facets)
-			outbuf:append('\to.content_ = '..ct.test.assign(node.content.facets)
-				..';\n')
-		end
-		outbuf:append('\treturn o;\n}\n')
-	end)
-	return outbuf:str()
-]
-/* A marshaller whose on_<name> hooks assert the unmarshalled element matches
-   the expected test instance (round-trip equality). */
-class Checker : public Marshaller {
-public:
-[@lua
-	local outbuf = stringBuffer:new()
-	table.map(typeSansRoot, function(_, node)
-		outbuf:append('\tvoid on_'..node.ident..'(const '..node.ident
-			..'& obj) override {\n')
-		outbuf:append('\t\t'..node.ident..' exp = make_'..node.ident..'();\n')
-		table.map(node.attributes, function(name, a)
-			local ct = cpp_narrowCType(a.type, a.facets)
-			local mem = a.ident
-			-- make_ always populates the optional, so both sides deref safely
-			if attrNullable(a) then
-				outbuf:append(ct.test.assert('(*obj.'..mem..'_)',
-					'(*exp.'..mem..'_)'))
-			else
-				outbuf:append(ct.test.assert('obj.'..mem..'_',
-					'exp.'..mem..'_'))
-			end
-		end)
-		if next(node.content) then
-			local ct = cpp_narrowCType(node.content.type, node.content.facets)
-			outbuf:append(ct.test.assert('obj.content_', 'exp.content_'))
-		end
-		outbuf:append('\t}\n')
-	end)
-	return outbuf:str()
-]};
+static void* countingRealloc(void*, void* p, std::size_t n) {
+	++reallocCalls;
+	if (!n) {
+		if (p) --liveBlocks;
+		std::free(p);
+		return nullptr;
+	}
+	if (!p) ++liveBlocks;
+	return std::realloc(p, n);
+}
 
-int main() try {
-[@lua -- Marshal each global element into its OWN single-root document (a
-	-- well-formed XML document has exactly one root), depth-first parent before
-	-- child. A recursive type is its own ancestor; cap re-entry at twice per
-	-- active path so the self/mutual recursion edge is exercised while the
-	-- document stays finite. Key the cap on node identity, not wire name, since
-	-- distinct types may share a wire name.
-	local function marshalRec(outbuf, node, onPath)
-		outbuf:append('\t\tm.marshal_'..node.ident..'(make_'..node.ident
-			..'());\n')
-		table.map(node.dependents, function(_, child)
-			if next(child.dependents) then
-				if (onPath[child] or 0) >= 2 then return end
-				onPath[child] = (onPath[child] or 0) + 1
-				marshalRec(outbuf, child, onPath)
-				onPath[child] = onPath[child] - 1
-			else
-				marshalRec(outbuf, child, onPath)
-			end
-		end)
-	end
-	local outbuf = stringBuffer:new()
-	table.map(schema.types[schema.root].dependents, function(_, g)
-		outbuf:append('\t{\n\t\tChecker m;\n\t\tm.marshalBegin();\n')
-		marshalRec(outbuf, g, {})
-		outbuf:append('\t\tstd::string doc = m.flush(true);\n')
-		outbuf:append('\t\tstd::printf("%s\\n", doc.c_str());\n')
-		-- round-trip: unmarshal and assert each element matches via the hooks
-		outbuf:append('\t\tm.unmarshal(doc.data(), doc.size(), true);\n')
-		outbuf:append('\t}\n')
-	end)
-	return outbuf:str()
-]	return 0;
-} catch (const std::exception& e) {
-	std::fprintf(stderr, "round-trip failed: %s\n", e.what());
-	return 1;
+static void check(bool ok, const char* what) {
+	if (!ok) {
+		++failures;
+		std::fprintf(stderr, "mismatch in %s\n", what);
+	}
+}
+
+/* sample data */
+[@lua return sampleData][@lua return sampleObjects]
+[@lua -- comparisons of the list shapes in use
+	local out = stringBuffer:new()
+	if usedSame.bin or usedSame.list then out:append([==[
+template <typename T>
+static bool same(const T* a, const T* b, std::size_t n) {
+	for (std::size_t i = 0; i < n; ++i) {
+		if (!(a[i] == b[i])) return false;
+	}
+	return true;
+}
+
+]==]) end
+	if usedSame.strlist then out:append([==[
+static bool same(const char* const* a, const char* const* b, std::size_t n) {
+	for (std::size_t i = 0; i < n; ++i) {
+		if (std::strcmp(a[i], b[i])) return false;
+	}
+	return true;
+}
+
+]==]) end
+	if usedSame.binlist then out:append(([==[
+static bool same(const NS::Binary* a, const NS::Binary* b, std::size_t n) {
+	for (std::size_t i = 0; i < n; ++i) {
+		if (a[i].size_ != b[i].size_ || std::memcmp(a[i].data_, b[i].data_, b[i].size_)) return false;
+	}
+	return true;
+}
+
+]==]):gsub('NS::', ns)) end
+	return out:str()
+]/* Checks that each unmarshalled element equals its sample */
+struct Checker : [@lua return ns]Unmarshaller {
+	explicit Checker(const [@lua return ns]Factory* factory) : [@lua return ns]Unmarshaller(factory) {}
+[@lua return hooks]};
+
+[@lua -- unused by a schema without elements
+	if roundTrips == '' then return '' end
+	return (([==[
+/* Unmarshals what m has marshalled, a few bytes at a time */
+static void roundTrip(const NS::Factory& factory, NS::Marshaller& m) {
+	const std::string doc = m.flush(true);
+	std::printf("%s\n", doc.c_str());
+	check(NS::ERR_NONE == m.error(), "marshalling");
+	Checker u(&factory);
+	const std::size_t step = 5;
+	for (std::size_t at = 0; at < doc.size(); at += step) {
+		const std::size_t n = doc.size() - at < step ? doc.size() - at : step;
+		if (!u.unmarshal(doc.data() + at, n, at + n == doc.size())) {
+			++failures;
+			std::fprintf(stderr, "unmarshal failed: %s\n", u.errorMessage());
+			return;
+		}
+	}
+}
+
+]==]):gsub('NS::', ns))
+]int main() {
+	const [@lua return ns]Factory factory(&countingRealloc);
+[@lua return sampleContents][@lua return roundTrips][@lua -- a schema without elements still marshals an empty document
+	if roundTrips ~= '' then return '' end
+	return '\t{\n\t\t'..ns..'Marshaller m(&factory);\n\t\tm.marshalBegin();\n'
+		..'\t\tm.flush(true);\n'
+		..'\t\tcheck('..ns..'ERR_NONE == m.error(), "marshalling");\n'
+		..'\t}\n'
+]	if (!reallocCalls || liveBlocks) {
+		std::fprintf(stderr, "realloc hook: %lu calls, %ld blocks outstanding\n", reallocCalls, liveBlocks);
+		return 1;
+	}
+	if (delivered != [@lua return marshalCalls]) {
+		std::fprintf(stderr, "unmarshalled %lu of [@lua return marshalCalls] marshalled elements\n", delivered);
+		return 1;
+	}
+	return failures ? 1 : 0;
 }

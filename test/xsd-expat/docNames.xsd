@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Element names that collide with the expat targets' own names: the root
+     scope (`document`/`Document`) and the C++ framework/member/per-type names. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="document">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Document">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="String">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="UInt32">
+                      <xs:complexType>
+                        <xs:attribute name="v" type="xs:unsignedInt" use="required"/>
+                      </xs:complexType>
+                    </xs:element>
+                  </xs:sequence>
+                  <xs:attribute name="v" type="xs:string" use="required"/>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+            <xs:attribute name="id" type="xs:unsignedInt" use="required"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="flush">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="error">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="Factory">
+                      <xs:complexType>
+                        <xs:attribute name="content" type="xs:string" use="required"/>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="Element" type="xs:string"/>
+                  </xs:sequence>
+                  <xs:attribute name="code" type="xs:int" use="required"/>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+            <xs:attribute name="n" type="xs:unsignedInt" use="required"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

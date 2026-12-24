@@ -154,9 +154,8 @@ struct json_marshaller {
 ]};
 
 /* Overridable factory: a consumer subclasses this and overrides create() to
- * inject element subtypes. Default returns the generated class. Mirrors
- * cpp-xml-expat's Factory; one virtual covers allocate+construct and the
- * returned unique_ptr covers destroy. */
+ * inject element subtypes. Default returns the generated class. One virtual
+ * covers allocate+construct and the returned unique_ptr covers destroy. */
 class Factory {
 public:
 	virtual ~Factory() {}

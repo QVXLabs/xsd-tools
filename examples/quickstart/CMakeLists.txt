@@ -22,7 +22,7 @@ execute_process(COMMAND "${QS_JAVAC}" -version
 string(REGEX MATCH "javac (1\\.)?([0-9]+)" _ "${_javac_v}")
 set(JAVA_MAJOR "${CMAKE_MATCH_2}")
 if(JAVA_MAJOR AND JAVA_MAJOR GREATER_EQUAL 17)
-  set(JAVAC_RELEASE "--release" "17")
+  set(JAVAC_RELEASE "--release 17")
 else()
   set(JAVAC_RELEASE "")
   message(STATUS "quickstart: javac ${JAVA_MAJOR} (<17); building example Java "

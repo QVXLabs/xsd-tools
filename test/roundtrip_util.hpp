@@ -12,6 +12,7 @@
 #define XSDB_ROUNDTRIP_UTIL_HPP
 
 #include <string>
+#include <vector>
 #include <gtest/gtest.h>
 
 namespace xsdtest {
@@ -22,9 +23,50 @@ namespace xsdtest {
 	bool programAvailable(const std::string& prog);
 
 	/* Generate `templatePath` against `xsdPath` via libxsdb, returning the
-	 * generated text. Throws on generation failure. */
+	 * generated text. `templateArgs` are alternating key/value template
+	 * arguments. Throws on generation failure. */
 	std::string generate(const std::string& templatePath,
 	                     const std::string& xsdPath);
+	std::string generate(const std::string& templatePath,
+	                     const std::string& xsdPath,
+	                     const std::vector<std::string>& templateArgs);
+
+	struct CommandResult {
+		bool launched;
+		int exitCode;
+		std::string output;
+	};
+
+	/* Run `cmd` in `workdir`, capturing combined stdout+stderr. */
+	CommandResult runCommand(const std::string& cmd,
+	                         const std::string& workdir);
+
+	void writeFile(const std::string& path, const std::string& content);
+
+	/* A fresh /tmp/xsdb-rt-<tag>-XXXXXX directory, empty on failure. */
+	std::string makeTempDir(const std::string& tag);
+
+	/* The expat targets ("c-xml-expat", "c-xml-expat-dom", "cpp-xml-expat")
+	 * for hand-written drivers. emitExpatBinding generates + splits the
+	 * binding into `dir` and returns its source files (.c/.cpp);
+	 * compileExpat builds `sources` (relative to `dir`) against expat +
+	 * libb64 into `out`, or only syntax-checks them when `out` is empty;
+	 * expatRoundtrip runs the target's generated `-test` driver. */
+	std::vector<std::string> emitExpatBinding(
+		const std::string& target, const std::string& xsdPath,
+		const std::string& dir,
+		const std::vector<std::string>& templateArgs =
+			std::vector<std::string>());
+	CommandResult compileExpat(const std::string& target,
+	                           const std::string& dir,
+	                           const std::vector<std::string>& sources,
+	                           const std::string& out,
+	                           const std::string& extraFlags = std::string());
+	::testing::AssertionResult expatRoundtrip(
+		const std::string& target, const std::string& xsdPath,
+		const std::vector<std::string>& templateArgs =
+			std::vector<std::string>(),
+		const std::string& extraFlags = std::string());
 
 	/* python-sax: emit binding + self-checking driver, run the driver
 	 * (marshal(unmarshal(x)) == x), assert clean exit. */
@@ -44,7 +86,7 @@ namespace xsdtest {
 	::testing::AssertionResult cJsonRoundtrip(const std::string& xsdPath);
 
 	/* cpp-xml-expat: emit + split multi-file C++11 binding and driver,
-	 * compile (libb64 + expat) at -std=c++11 and run. */
+	 * compile (libb64 + expat) at -std=c++11 -pedantic -Werror and run. */
 	::testing::AssertionResult cppXmlRoundtrip(const std::string& xsdPath);
 
 	/* cpp-json-jsonc: emit + split multi-file C++11 binding and driver,

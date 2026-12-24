@@ -1,904 +1,1558 @@
-[@lua --capture namespace info (E3a) before trnsfrm flattens the raw model.
-	-- Same harvest as c-xml-expat: element-level namespace/qualified are dropped
-	-- by trnsfrm_old, so collect them first keyed by element name. nsInfo stays
-	-- empty for non-namespaced schemas, gating all NS emission off.
-	nsInfo = {}
-	docRootNS = nil
-	local function harvestNS(name, node)
-		if type(node) ~= 'table' then return end
-		if node.namespace ~= nil or node.qualified ~= nil then
-			nsInfo[name] = {ns = node.namespace, qualified = node.qualified}
-		end
-		table.map(node, function(k, v)
-			if type(v) == 'table' then harvestNS(k, v) end
-		end)
+[@lua --include and transform old format
+	include 'shared/trnsfrm_old'
+	schema = trnsfrm_oldFmt(schema)
+	include 'shared/schemaEx'
+	include 'shared/facets'
+	include 'shared/doc'
+	include 'shared/xmlns'
+	include 'shared/elmid'
+	include 'cpp-xml-expat-sax/cpp_type_info'
+][@lua -- handle custom template arguments
+	if __CMD_ARGS__["-h"] then
+		dbgPrint("Optional arguments for cpp-xml-expat template")
+		dbgPrint(CNAMESPACE_HELP)
+		os.exit()
 	end
-	table.map(schema, function(k, v)
-		if type(v) == 'table' then
-			harvestNS(k, v)
-			docRootNS = docRootNS or v.namespace
-		end
-	end)
-][@lua include 'shared/trnsfrm_old'; schema = trnsfrm_oldFmt(schema)
-][@lua return include 'shared/schemaEx'
-][@lua include 'shared/facets'
-][@lua include 'shared/doc'
-][@lua return include 'cpp-xml-expat-sax/cpp_type_info'
-][@lua include 'includes/cpp-xml-expat/keywords'
-	-- code identifiers (.ident) are keyword- and collision-safe; wire names
-	-- (.name / map keys) stay verbatim for the XML tags and unmarshal dispatch.
-	schema = schema.c_safeNames(CPP_KEYWORDS)
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx) so every dependent is canonical below.
-	schema.canonicalizeDeps()
+][@lua -- identifiers, dependency order, element ids and XML names
+	include 'cpp-xml-expat-sax/idents'
+	rootNode = schema.types[schema.root]
+	schemaName = rootNode.name:gsub("_xsd$", "")
+	-- include-guard stem of the schema header
+	guardName = schemaName:upper():gsub('[^%w_]', '_')
 	depOrder = schema.sortDependencies()
-	-- one entry per element class: a type reached under several parents recurs
-	-- in the topo order, so de-dup by ident.
-	local seenIdent = {}
-	depOrderSansRoot = {}
-	table.map(depOrder, function(_, node)
-		if node.name == schema.root then return end
-		if node.ident and not seenIdent[node.ident] then
-			seenIdent[node.ident] = true
-			depOrderSansRoot[#depOrderSansRoot + 1] = node
-		end
-	end)
-	-- unique nonzero id per element class (0 = document root / no parent). Keyed
-	-- on the canonical node so marshal (parent nesting) and unmarshal (parent-
-	-- scoped tag dispatch) agree. Shared by both passes.
-	elemId = {}
-	local nElem = 0
-	table.map(depOrderSansRoot, function(_, node)
-		nElem = nElem + 1; elemId[node] = nElem
-	end)
-][@lua -- collect the C++ codec helpers actually needed (libb64 / hex). A
-	-- list(T) reuses its base codec, so strip the list wrapper before matching.
-	usesBase64, usesHex = false, false
-	local function scan(t)
-		local inner = t:match('^list%((.+)%)$') or t
-		if inner == 'base64Binary' then usesBase64 = true end
-		if inner == 'hexBinary' then usesHex = true end
+	-- every element once, dependencies first
+	depOrderSansRoot = uniqueElements(depOrder)
+	-- an element's name as expat reports it: "uri:local", bare outside a namespace
+	function elmExpatName(node)
+		return xmlns_expatName(node.namespace, node.name)
 	end
-	table.map(schema.types, function(_, node)
-		if next(node.content) then scan(node.content.type) end
-		table.map(node.attributes, function(_, a) scan(a.type) end)
-	end)
-][@lua schemaName = schema.types[schema.root].name:gsub("_xsd$", "")
-	-- cppStr (C++ source-literal escaper) is defined in the type_info include
-][@lua -- namespace emission helpers (E3a); no-ops without a targetNamespace.
-	nsPrefix = 'tns'
-	-- every global element (a direct dependent of the schema root) is a document
-	-- root: each carries the xmlns declaration when emitted at top level, and
-	-- each marshals as its own single-root document (see marshalBegin comment).
-	docRoots = {}
-	table.map(schema.types[schema.root].dependents, function(wireName, _)
-		docRoots[wireName] = true
-	end)
-	local function isQualified(name)
-		if not docRootNS then return false end
-		if docRoots[name] then return true end
-		local info = nsInfo[name]
-		return info ~= nil and info.qualified == true
-	end
-	-- Prefix a tag/attribute name when qualified, else leave it bare.
-	function nsQualify(name)
-		return isQualified(name) and (nsPrefix..':'..name) or name
-	end
-	-- The xmlns declaration emitted on the document-root start tag (or '').
-	function nsRootDecl()
-		return docRootNS and (' xmlns:'..nsPrefix..'="'..docRootNS..'"') or ''
-	end
-	-- optional attr with no default/fixed has no value when absent -> nullable;
-	-- required/default/fixed always materialise and stay plain members.
-	function attrNullable(a)
-		-- absent use defaults to optional (XSD); prohibited/required are not.
-		return (a.use == nil or a.use == 'optional')
-			and not a.default and not a.fixed
-	end
-	-- attribute descriptors for a node: {name, ctype, nullable, a}, sorted by
-	-- name. The sort makes the ctor/factory/unmarshal param+arg order
-	-- deterministic across every emission site and across separate generation
-	-- runs (the -test driver builds its value-ctor call by the same name sort),
-	-- rather than relying on pairs() hash order.
-	function nodeAttrs(node)
-		local names = {}
-		table.map(node.attributes, function(name, _)
-			names[#names + 1] = name
-		end)
-		table.sort(names)
+	-- Element ids (shared/elmid): the sdbm hash of an element's expat name, 0
+	-- for the document. They label the element dispatch cases, key the parse
+	-- and marshal stacks and are the public ElementId enumerators.
+	elmid_assign(depOrderSansRoot, elmExpatName)
+	rootNode.elmid = 0
+	function elmId(node) return 'ELMID_'..node.ident end
+	function elmType(node) return '::'..cns..'::'..node.ident end
+	local function sortedNodes(by)
 		local out = {}
-		for i = 1, #names do
-			local name, a = names[i], node.attributes[names[i]]
-			-- name = wire (XML attribute name); ident = C++ member/param name
-			out[#out + 1] = {name = name, ident = a.ident,
-				ctype = cpp_narrowCType(a.type, a.facets).cppType(),
-				nullable = attrNullable(a), a = a}
-		end
+		table.map(depOrderSansRoot, function(_, n) out[#out + 1] = n end)
+		table.sort(out, function(a, b) return by(a) < by(b) end)
 		return out
 	end
-	-- ctor/factory parameter type for an attribute descriptor
-	function attrParamType(m)
-		return m.nullable and ('std::unique_ptr<'..m.ctype..'>') or m.ctype
+	-- elements by ascending id (enumerators, switch cases) and by identifier
+	depOrderByHash = sortedNodes(function(n) return elmid_hex(n.elmid) end)
+	depOrderByIdent = sortedNodes(function(n) return n.ident end)
+	function isLeaf(node) return not next(node.dependents) end
+	-- child -> ids of the elements it may appear under (a type reachable from
+	-- several parents accepts under each); the schema root is the document
+	childParents = {}
+	table.map(depOrder, function(_, parent)
+		table.map(parent.dependents, function(_, child)
+			childParents[child] = childParents[child] or {}
+			childParents[child][elmId(parent)] = true
+		end)
+	end)
+	-- XML namespaces (shared/xmlns), a no-op for a schema without a
+	-- targetNamespace. Every namespace gets a prefix (`tns` when there is only
+	-- one), all declared on each document-root start tag.
+	local xmlPrefix, xmlUris = xmlns_prefixes(xmlns_uris(schema.types), 'tns')
+	xmlnsDecls = xmlns_decls(xmlPrefix, xmlUris)
+	-- element/attribute name as marshalled: prefixed when in a namespace
+	function elmQName(node)
+		return xmlns_qname(xmlPrefix, node.namespace, node.name)
 	end
-	-- collision-safe sdbm hash switch over `strExpr`. keyOf(item) -> literal to
-	-- hash; bodyOf(item) -> case body. Colliding hashes strcmp-confirm.
-	function cppHashSwitch(strExpr, items, keyOf, bodyOf)
-		local byKey, keys = {}, {}
-		table.map(items, function(_, it)
-			local k = keyOf(it); byKey[k] = it; keys[#keys + 1] = k
-		end)
-		local groups, order = sdbm_group(keys)
-		local out = stringBuffer:new()
-		out:append('\tswitch (sdbmHash_('..strExpr..')) {\n')
-		table.map(order, function(_, h)
-			-- brace each case body so its declarations are scoped and later
-			-- cases cannot jump across their initialisation.
-			out:append(('\tcase 0x%xU: {\n'):format(h))
-			local ks = groups[h]
-			if #ks == 1 then
-				out:append(bodyOf(byKey[ks[1]]))
-			else
-				table.map(ks, function(_, k)
-					out:append('\t\tif (!std::strcmp('..strExpr..', "'..k
-						..'")) {\n'..bodyOf(byKey[k])..'\t\t}\n')
-				end)
+	function attrQName(a)
+		return xmlns_qname(xmlPrefix, xmlns_attrNS(a), a.name)
+	end
+	-- sdbm hash as an unsigned hex literal (the engine integer is signed)
+	function hashLit(h) return ('0x%xU'):format(h) end
+	-- sort key ordering names by unsigned hash value
+	function uHash(name) return ('%08x'):format(sdbm_hash(name)) end
+	function byHashAsc(names)
+		local arr = {}
+		table.map(names, function(_, n) arr[#arr + 1] = n end)
+		table.sort(arr, function(a, b) return uHash(a) < uHash(b) end)
+		return arr
+	end
+	-- `append_` of a literal
+	function appendLit(s, ind)
+		return ind..'append_(STR_W_SZ('..cppStr(s)..'));\n'
+	end
+	-- re-indent a block of lines by `ind`
+	function indent(text, ind)
+		return (text:gsub('([^\n]+\n)', ind..'%1'))
+	end
+][@lua -- field-level emitters
+	-- Helpers of the generated .cpp and the Marshaller per-type classes are
+	-- emitted only when called; `needs` lists what a helper itself calls.
+	used, usedCls = {}, {}
+	local needs = {
+		countTokens_ = {'nextToken_'}, parseList_ = {'nextToken_'},
+		splitTokens_ = {'nextToken_'}, decodeList_ = {'nextToken_'},
+		decodeHex_ = {'hexValue_'},
+		sizeOfStrs_ = {'strSize_'}, copyStrs_ = {'strSize_'},
+	}
+	function use(name)
+		if not used[name] then
+			used[name] = true
+			table.map(needs[name] or {}, function(_, n) use(n) end)
+		end
+		return name
+	end
+
+	-- one marshal call of a value of scalar type t
+	local function marshalCall(t, value, size, isAttr)
+		usedCls[t.cls] = true
+		local args = value
+		if t.kind == 'str' then args = value..', '..tostring(isAttr) end
+		if t.kind == 'bin' then args = value..', '..size end
+		return t.cls..'::marshal(*this, '..args..');\n'
+	end
+	-- statements marshalling field f of `obj`
+	function marshalField(f, ind, isAttr)
+		local value, count = 'obj.'..f.mem, f.cnt and 'obj.'..f.cnt
+		if not f.shape:match('list$') then
+			return ind..marshalCall(f.t, (f.byPtr and '*' or '')..value, count,
+				isAttr)
+		end
+		local item = value..'[i]'
+		return table.concat({
+			ind, 'for (std::size_t i = 0; i < ', count, '; ++i) {\n',
+			ind, '\tif (i) {\n',
+			appendLit(' ', ind..'\t\t'),
+			ind, '\t}\n',
+			ind, '\t', marshalCall(f.t,
+				item..(f.shape == 'binlist' and '.data_' or ''), item..'.size_',
+				isAttr),
+			ind, '}\n',
+		})
+	end
+	-- an attribute left out of the start tag when its pointer is NULL
+	function attrOmittable(f)
+		return f.byPtr or (f.shape ~= 'scalar' and f.a.use ~= 'required')
+	end
+
+	-- Statements parsing the list or binary text `src` (`len` chars) into
+	-- memory from alloc(size). They declare `p`, NULL when out of memory; the
+	-- second result is the expression of the item count.
+	function parseInto(f, src, len, alloc, ind)
+		local t = f.t
+		local function cast(ptrType, size)
+			return 'static_cast<'..ptrType..'>('..alloc(size)..')'
+		end
+		if f.shape == 'list' then
+			return ind..t.ctype..'* p = '..cast(t.ctype..'*', '('..use('countTokens_')
+					..'('..src..') + 1) * sizeof('..t.ctype..')')..';\n',
+				'p ? '..use('parseList_')..'('..src..', p, &'..use(t.parse)..') : 0'
+		elseif f.shape == 'bin' then
+			return ind..'uint8_t* p = '..cast('uint8_t*', use(t.max)..'('..len..')')
+					..';\n',
+				'p ? '..use(t.parse)..'('..src..', '..len..', p) : 0'
+		end
+		local head = ind..'const std::size_t count = '..use('countTokens_')
+			..'('..src..');\n'
+		if f.shape == 'strlist' then
+			return head..ind..'const char** p = '..cast('const char**',
+					'(count + 1) * sizeof(const char*) + '..len..' + 1')..';\n'
+				..ind..'if (p) {\n'
+				..ind..'\t'..use('splitTokens_')..'('..src..', p, count);\n'
+				..ind..'}\n',
+				'p ? count : 0'
+		end
+		local bin = '::'..cns..'::Binary'
+		return head..ind..bin..'* p = '..cast(' '..bin..'*', '(count + 1) * sizeof('
+				..bin..') + '..use(t.max)..'('..len..') + 3 * count')..';\n'
+			..ind..'if (p) {\n'
+			..ind..'\t'..use('decodeList_')..'('..src..', p, count, &'..use(t.parse)
+			..');\n'
+			..ind..'}\n',
+			'p ? count : 0'
+	end
+
+	-- value range of an integer type
+	function intLimits(t)
+		if t.signed then return -2 ^ (t.bits - 1), 2 ^ (t.bits - 1) - 1 end
+		return 0, 2 ^ t.bits - 1
+	end
+	-- Initial value of a scalar attribute: its default/fixed, else zero. A
+	-- literal that is not plainly in range goes through the type's parser.
+	function scalarInit(t, literal)
+		if literal == nil then return t.kind == 'bool' and 'false' or '0' end
+		if t.kind == 'bool' then
+			local v = literal:match('^%s*(.-)%s*$')
+			return (v == 'true' or v == '1') and 'true' or 'false'
+		end
+		if t.kind == 'int' then
+			local lit, lo, hi = cppIntLiteral(literal), intLimits(t)
+			if lit and tonumber(lit) >= lo and tonumber(lit) <= hi then
+				return lit
 			end
-			out:append('\t} break;\n')
+		end
+		return use(t.parse)..'('..cppStr(literal)..')'
+	end
+
+	-- Codegen-time collision-safe case list for `switch (sdbmHash_(scrut))`.
+	-- When every key has a distinct hash each caseFn(key) is emitted as is;
+	-- keys that share one merge into a case that confirms `scrut` with strcmp
+	-- before each bodyFn(key). Input is matched on the hash alone: an unknown
+	-- name whose hash equals a key's is taken for that key.
+	function sdbmCases(scrut, keys, caseFn, bodyFn, ind)
+		keys = byHashAsc(keys)
+		local groups, order, collision = sdbm_group(keys)
+		local out = stringBuffer:new()
+		if not collision then
+			table.map(keys, function(_, k) out:append(caseFn(k)) end)
+			return out:str()
+		end
+		table.map(order, function(_, h)
+			out:append(ind..'case '..hashLit(h)..':\n')
+			table.map(groups[h], function(_, k)
+				out:append(ind..'\tif (!std::strcmp('..scrut..', '..cppStr(k)
+					..')) {\n'..bodyFn(k)..ind..'\t}\n')
+			end)
+			out:append(ind..'\tbreak;\n')
 		end)
-		out:append('\t}\n')
 		return out:str()
 	end
-]/* command to split output: csplit - '/\/\* FILE: /' {*} */
-/* FILE: xml_common.h */
-/* This file was generated by xsdb */
-#ifndef XML_COMMON_H
-#define XML_COMMON_H
-#include <cstdint>
-#include <string>
-#include <vector>
-#include <memory>
-#include <stdexcept>
-#include <sstream>
-#include <iomanip>
-#include <limits>
+][@lua -- facet validation: the body of <element>::validate()
+	-- a string enumeration of more values than this is matched by hash
+	local ENUM_HASH_MIN = 8
+	local function isNumber(f)
+		return f.shape == 'scalar' and (f.t.kind == 'int' or f.t.kind == 'float')
+	end
+	local function intLit(v)
+		return cppIntLiteral(('%.0f'):format(v), true)
+	end
+	-- Checks of field f read as `expr` (its item count as `count`): a list of
+	-- statements that return false on a violation. Patterns are not enforced.
+	local function fieldChecks(f, expr, count)
+		local out = {}
+		local function guard(op, oks)
+			if #oks > 0 then
+				out[#out + 1] = 'if (!('..table.concat(oks, op)..')) return false;\n'
+			end
+		end
+		table.map(facets_checks(f.facets), function(_, c)
+			local oks = {}
+			local function ok(text) oks[#oks + 1] = text end
+			if c.kind == 'range' and isNumber(f) and f.t.kind == 'int' then
+				-- a bound the type cannot exceed needs no check
+				local lo, hi = intLimits(f.t)
+				if c.lo and c.lo > lo then ok(expr..' >= '..intLit(c.lo)) end
+				if c.hi and c.hi < hi then ok(expr..' <= '..intLit(c.hi)) end
+				guard(' && ', oks)
+			elseif c.kind == 'range' and isNumber(f) then
+				local function bound(key, op)
+					local v = tonumber(f.facets[key])
+					if v then ok(expr..op..tostring(v)) end
+				end
+				bound('minInclusive', ' >= ')
+				bound('minExclusive', ' > ')
+				bound('maxInclusive', ' <= ')
+				bound('maxExclusive', ' < ')
+				guard(' && ', oks)
+			elseif c.kind == 'length' and f.shape ~= 'scalar' then
+				local len = f.shape == 'str' and 'std::strlen('..expr..')' or count
+				local function n(v) return ('%.0f'):format(v) end
+				if c.exact then ok(len..' == '..n(c.exact)) end
+				if c.min and c.min > 0 then ok(len..' >= '..n(c.min)) end
+				if c.max then ok(len..' <= '..n(c.max)) end
+				guard(' && ', oks)
+			elseif c.kind == 'enum' and isNumber(f) then
+				table.map(c.values, function(_, v)
+					local lit = f.t.kind == 'int' and cppIntLiteral(v, true)
+					if not lit or (not f.t.signed and lit:sub(1, 1) == '-') then
+						lit = use(f.t.parse)..'('..cppStr(v)..')'
+					end
+					ok(expr..' == '..lit)
+				end)
+				guard(' || ', oks)
+			elseif c.kind == 'enum' and f.shape == 'str' then
+				if #c.values <= ENUM_HASH_MIN then
+					table.map(c.values, function(_, v)
+						ok('!std::strcmp('..expr..', '..cppStr(v)..')')
+					end)
+					guard(' || ', oks)
+					return
+				end
+				-- hash, then confirm: a colliding value must not pass
+				local groups, order = sdbm_group(byHashAsc(c.values))
+				local sw = stringBuffer:new()
+				sw:append('switch (sdbmHash_('..expr..')) {\n')
+				table.map(order, function(_, h)
+					local ors = {}
+					table.map(groups[h], function(_, v)
+						ors[#ors + 1] = '!std::strcmp('..expr..', '..cppStr(v)..')'
+					end)
+					sw:append('case '..hashLit(h)..':\n')
+					sw:append('\tif ('..table.concat(ors, ' || ')..') break;\n')
+					sw:append('\treturn false;\n')
+				end)
+				sw:append('default:\n\treturn false;\n}\n')
+				out[#out + 1] = sw:str()
+			end
+		end)
+		return table.concat(out)
+	end
+	-- body of validate() for a node, '' when no facet is enforceable
+	function validateBody(node)
+		local out = stringBuffer:new()
+		local function add(f)
+			if not f or not f.facets then return end
+			local isPtr = f.byPtr or f.shape ~= 'scalar'
+			local checks = fieldChecks(f, (f.byPtr and '*' or '')..f.mem, f.cnt)
+			if checks == '' then return end
+			-- an absent value has nothing to check
+			if isPtr then
+				checks = 'if ('..f.mem..') {\n'..indent(checks, '\t')..'}\n'
+			end
+			out:append(indent(checks, '\t'))
+		end
+		table.map(nodeAttrs(node), function(_, f) add(f) end)
+		add(contentField(node))
+		return out:str()
+	end
+][@lua -- element classes
+	H, S = {}, {}
+	local decls, defs = stringBuffer:new(), stringBuffer:new()
+	-- <element>::setContent for the content field f
+	local function setContentFn(node, f)
+		local owning = f.shape ~= 'scalar'
+		local usesLen = owning and f.shape ~= 'list'
+		local out = stringBuffer:new()
+		out:append('void '..node.ident..'::setContent(const Factory&'
+			..(owning and ' factory' or '')..', const char* text, std::size_t'
+			..(usesLen and ' n' or '')..') {\n')
+		if not owning then
+			out:append('\tcontent_ = '..use(f.t.parse)..'(text);\n}\n\n')
+			return out:str()
+		end
+		local function alloc(size)
+			return 'Element::alloc_(factory, '..size..')'
+		end
+		out:append('\tElement::free_(owned_);\n')
+		if f.shape == 'str' then
+			out:append('\tchar* p = static_cast<char*>('..alloc('n + 1')..');\n'
+				..'\tif (p) {\n\t\tstd::memcpy(p, text, n + 1);\n\t}\n')
+		else
+			local fill, count = parseInto(f, 'text', 'n', alloc, '\t')
+			out:append(fill..'\tcontentCount_ = '..count..';\n')
+		end
+		out:append('\towned_ = p;\n\tcontent_ = p;\n}\n\n')
+		return out:str()
+	end
+	table.map(depOrderSansRoot, function(_, node)
+		local name = node.ident
+		local content = contentField(node)
+		local owning = content and content.shape ~= 'scalar'
+		local validate = validateBody(node)
+		node.validates = validate ~= ''
+		local params, inits, members = {}, {}, stringBuffer:new()
+		table.map(nodeParams(node), function(_, p)
+			params[#params + 1] = p[1]..' '..p[2]
+		end)
+		table.map(nodeAttrs(node), function(_, f)
+			inits[#inits + 1] = f.mem..'('..f.ident..')'
+			members:append(docComment(f.a.documentation, 'c', '\t'))
+			members:append('\t'..f.ptrType..' '..f.mem..';\n')
+			if f.cnt then
+				inits[#inits + 1] = f.cnt..'('..f.cnt:sub(1, -2)..')'
+				members:append('\tstd::size_t '..f.cnt..';\n')
+			end
+		end)
+		if content then
+			inits[#inits + 1] = 'content_()'
+			members:append('\t'..content.ptrType..' content_;\n')
+			if content.cnt then
+				inits[#inits + 1] = 'contentCount_(0)'
+				members:append('\tstd::size_t contentCount_;\n')
+			end
+			if owning then inits[#inits + 1] = 'owned_(nullptr)' end
+		end
+		decls:append(docComment(node.documentation, 'c', ''))
+		decls:append('class '..name..' : public Element {\npublic:\n')
+		decls:append('\t'..(#params == 1 and 'explicit ' or '')..name..'('
+			..table.concat(params, ', ')..')'
+			..(#inits > 0 and '\n\t\t: '..table.concat(inits, ', ') or '')
+			..' {}\n')
+		decls:append('\tvirtual ~'..name..'();\n')
+		decls:append(members:str())
+		if content then
+			decls:append('\t/* Stores the text content; text[n] is its terminating NUL */\n'
+				..'\tvirtual void setContent(const Factory& factory, const char* text, std::size_t n);\n')
+		end
+		if node.validates then
+			decls:append('\t/* false when a value violates a facet of its type */\n'
+				..'\tvirtual bool validate() const;\n')
+		end
+		if owning then
+			decls:append('private:\n'
+				..'\t'..name..'(const '..name..'&) = delete;\n'
+				..'\t'..name..'& operator=(const '..name..'&) = delete;\n'
+				..'\tvoid* owned_;\n')
+		end
+		decls:append('};\n\n')
 
-namespace xml {
+		defs:append(name..'::~'..name..'() {'
+			..(owning and '\n\tElement::free_(owned_);\n' or '')..'}\n\n')
+		if content then defs:append(setContentFn(node, content)) end
+		if node.validates then
+			defs:append('bool '..name..'::validate() const {\n'..validate
+				..'\treturn true;\n}\n\n')
+		end
+	end)
+	H.elements, S.elements = decls:str(), defs:str()
 
-/* Entity-escape a marshalled string so its value can't inject markup. Escaping
-   all five predefined entities is valid in both element-body and attribute
-   contexts, so a single routine serves every string emission site. */
-inline std::string xml_escape(const std::string& in) {
-	std::string out;
-	out.reserve(in.size());
-	for (char c : in) {
-		switch (c) {
-		case '&': out += "&amp;"; break;
-		case '<': out += "&lt;"; break;
-		case '>': out += "&gt;"; break;
-		case '"': out += "&quot;"; break;
-		case '\'': out += "&apos;"; break;
-		default: out += c;
+	local ids = stringBuffer:new()
+	table.map(depOrderByHash, function(_, node)
+		ids:append('\t'..elmId(node)..' = 0x'..elmid_hex(node.elmid)..',\n')
+	end)
+	H.ids = ids:str()
+][@lua -- Factory::create_<element>
+	local decls, defs = stringBuffer:new(), stringBuffer:new()
+	local sizers = {strlist = 'Strs_', binlist = 'Bins_'}
+	table.map(depOrderSansRoot, function(_, node)
+		local T = elmType(node)
+		local ptr = 'std::unique_ptr< '..T..'>'
+		local params, args, sizes = {}, {}, {}
+		local copies = stringBuffer:new()
+		table.map(nodeParams(node), function(_, p)
+			params[#params + 1] = p[1]..' '..p[2]
+			args[#args + 1] = p[2]
+		end)
+		-- what a pointer argument refers to is copied behind the element
+		table.map(nodeAttrs(node), function(_, f)
+			if f.shape == 'scalar' and not f.byPtr then return end
+			local id, n = f.ident, '1'
+			if f.shape == 'str' then
+				n = use('strSize_')..'('..id..')'
+			elseif f.cnt then
+				n = f.cnt:sub(1, -2)
+			end
+			local fn = sizers[f.shape] or '_'
+			sizes[#sizes + 1] = use('sizeOf'..fn)..'('..id..', '..n..')'
+			copies:append('\t'..id..' = '..use('copy'..fn)..'('..id..', '..n
+				..', at_);\n')
+		end)
+		local sig = 'create_'..node.ident..'('..table.concat(params, ', ')..') const'
+		decls:append('\tvirtual '..ptr..' '..sig..';\n')
+		defs:append(ptr..' Factory::'..sig..' {\n')
+		if #sizes > 0 then
+			defs:append('\tconst std::size_t size_ = '
+				..table.concat(sizes, '\n\t\t+ ')..';\n')
+		end
+		defs:append('\tvoid* mem_ = ::'..cns..'::Element::allocate_(*this, sizeof('
+			..T..'), '..(#sizes > 0 and 'size_' or '0')..');\n'
+			..'\tif (!mem_) {\n\t\treturn '..ptr..'();\n\t}\n')
+		if #sizes > 0 then
+			defs:append('\tchar* at_ = static_cast<char*>(::'..cns
+				..'::Element::extra_(mem_, sizeof('..T..')));\n'..copies:str())
+		end
+		defs:append('\treturn '..ptr..'(new (mem_) '..T..'('
+			..table.concat(args, ', ')..'));\n}\n\n')
+	end)
+	H.creates, S.creates = decls:str(), defs:str()
+][@lua -- Unmarshaller: hooks, per-element start and finish, element dispatch
+	local hooks, privs, defs = stringBuffer:new(), stringBuffer:new(),
+		stringBuffer:new()
+	table.map(depOrderSansRoot, function(_, node)
+		local name, T = node.ident, elmType(node)
+		local fields, content = nodeAttrs(node), contentField(node)
+		hooks:append('\tvirtual void on_'..name..'(const '..T
+			..'* obj, ElementId parent);\n')
+		privs:append('\tvoid start_'..name..'_(const XML_Char** attrs);\n'
+			..'\tvoid finish_'..name..'_(Element& base, ElementId parent, const char* text, std::size_t n);\n')
+		defs:append('void Unmarshaller::on_'..name..'(const '..T
+			..'*, ElementId) {}\n\n')
+
+		-- start tag: attributes into locals, then the element is created
+		local locals, after = stringBuffer:new(), stringBuffer:new()
+		local keys, stmts, args = {}, {}, {}
+		table.map(fields, function(_, f)
+			local id = f.ident
+			local dflt = f.a.default or f.a.fixed
+			if dflt ~= nil then dflt = tostring(dflt) end
+			local key = xmlns_expatName(xmlns_attrNS(f.a), f.name)
+			keys[#keys + 1] = key
+			if f.shape == 'scalar' then
+				locals:append('\t'..f.t.ctype..' v_'..id..' = '
+					..scalarInit(f.t, dflt)..';\n')
+				stmts[key] = {'v_'..id..' = '..use(f.t.parse)..'(a[1]);'}
+				if f.byPtr then
+					locals:append('\tconst '..f.t.ctype..'* p_'..id..' = nullptr;\n')
+					stmts[key][2] = 'p_'..id..' = &v_'..id..';'
+				end
+				args[#args + 1] = (f.byPtr and 'p_' or 'v_')..id
+				return
+			end
+			local init = dflt and cppStr(dflt) or 'nullptr'
+			if f.shape == 'str' then
+				-- a missing required string is empty, never NULL
+				locals:append('\tconst char* v_'..id..' = '
+					..(f.optional and init or cppStr(dflt or ''))..';\n')
+				stmts[key] = {'v_'..id..' = a[1];'}
+				args[#args + 1] = 'v_'..id
+				return
+			end
+			-- a list or binary is parsed into scratch memory after the loop
+			local src = 's_'..id
+			locals:append('\tconst char* '..src..' = '..init..';\n')
+			stmts[key] = {src..' = a[1];'}
+			local fill, count = parseInto(f, src, 'len', function(size)
+				return use('grow_')..'(m_'..id..', '..size..')'
+			end, '\t\t')
+			after:append(table.concat({
+				'\tBytes_ m_', id, '((allocator<char>(*factory_)));\n',
+				'\t', f.ptrType, ' v_', id, ' = nullptr;\n',
+				'\tstd::size_t n_', id, ' = 0;\n',
+				'\tif (', src, ') {\n',
+				f.shape ~= 'list' and '\t\tconst std::size_t len = std::strlen('
+					..src..');\n' or '',
+				fill,
+				'\t\tn_', id, ' = ', count, ';\n',
+				'\t\tv_', id, ' = p;\n',
+				'\t}\n',
+			}))
+			args[#args + 1] = 'v_'..id
+			args[#args + 1] = 'n_'..id
+		end)
+		local function caseStmts(key, ind)
+			return ind..table.concat(stmts[key], '\n'..ind)..'\n'
+		end
+		defs:append('void Unmarshaller::start_'..name..'_(const XML_Char**'
+			..(#fields > 0 and ' attrs' or '')..') {\n'..locals:str())
+		if #fields > 0 then
+			defs:append('\tfor (const XML_Char** a = attrs; *a; a += 2) {\n'
+				..'\t\tswitch (sdbmHash_(a[0])) {\n'
+				..sdbmCases('a[0]', keys, function(key)
+					return '\t\tcase '..hashLit(sdbm_hash(key))..': /* '
+						..key:gsub('%*/', '* /')..' */\n'
+						..caseStmts(key, '\t\t\t')..'\t\t\tbreak;\n'
+				end, function(key)
+					return caseStmts(key, '\t\t\t\t')
+				end, '\t\t')
+				..'\t\tdefault:\n\t\t\tbreak;\n\t\t}\n\t}\n')
+		end
+		defs:append(after:str()..'\tpush_('..elmId(node)..', '..cppStr(node.name)
+			..', &Unmarshaller::finish_'..name..'_, '..tostring(content ~= nil)
+			..',\n\t\tfactory_->create_'..name..'('..table.concat(args, ', ')
+			..'));\n}\n\n')
+
+		-- end tag: content, facets, then the hook
+		defs:append('void Unmarshaller::finish_'..name
+			..'_(Element& base, ElementId parent, const char*'
+			..(content and ' text' or '')..', std::size_t'
+			..(content and ' n' or '')..') {\n'
+			..'\t'..T..'& obj = static_cast< '..T..'&>(base);\n')
+		if content then
+			defs:append('\tobj.setContent(*factory_, text, n);\n')
+		end
+		if node.validates then
+			defs:append('\tif (!obj.validate()) {\n'
+				..'\t\tfail_(ERR_FACET, "facet violation in ", '
+				..cppStr(node.name)..');\n\t\treturn;\n\t}\n')
+		end
+		defs:append('\ton_'..name..'(&obj, parent);\n}\n\n')
+	end)
+	H.hooks, H.unmarshalPrivs, S.unmarshalElements =
+		hooks:str(), privs:str(), defs:str()
+
+	-- element dispatch: one case per hash of an expat name
+	local groups, order = {}, {}
+	table.map(depOrderSansRoot, function(_, child)
+		local h = uHash(elmExpatName(child))
+		if not groups[h] then groups[h] = {}; order[#order + 1] = h end
+		groups[h][#groups[h] + 1] = child
+	end)
+	table.sort(order)
+	local out = stringBuffer:new()
+	table.map(order, function(_, h)
+		local group = groups[h]
+		-- The label is the id of the element holding this hash (shared/elmid).
+		-- Names are told apart by strcmp only when two of them share the hash.
+		local first = elmExpatName(group[1])
+		local label, collision = hashLit(sdbm_hash(first)), false
+		table.map(group, function(_, child)
+			if sdbm_hash(elmExpatName(child)) == child.elmid then
+				label = elmId(child)
+			end
+			collision = collision or elmExpatName(child) ~= first
+		end)
+		out:append('\tcase '..label..':\n')
+		table.map(group, function(_, child)
+			local conds = {}
+			table.map(childParents[child] or {}, function(parentId)
+				conds[#conds + 1] = parentId..' == parent'
+			end)
+			table.sort(conds)
+			local cond = #conds > 0 and table.concat(conds, ' || ') or 'false'
+			if collision then
+				cond = '('..cond..') && !std::strcmp(name, '
+					..cppStr(elmExpatName(child))..')'
+			end
+			out:append('\t\tif ('..cond..') {\n'
+				..'\t\t\tstart_'..child.ident..'_(attrs);\n'
+				..'\t\t\treturn;\n\t\t}\n')
+		end)
+		out:append('\t\tbreak;\n')
+	end)
+	S.dispatch = out:str()
+][@lua -- Marshaller: scope classes, open and close of each element
+	local fwd, scopeDefs, scopeFns = stringBuffer:new(), stringBuffer:new(),
+		stringBuffer:new()
+	local openDecls, opens, closes = stringBuffer:new(), stringBuffer:new(),
+		stringBuffer:new()
+	-- the document, then every element with children
+	local scoped = {rootNode}
+	table.map(depOrderByIdent, function(_, node)
+		if node.scope then scoped[#scoped + 1] = node end
+	end)
+	table.map(scoped, function(_, node)
+		fwd:append('\tclass '..node.scope..';\n')
+		scopeDefs:append(node == rootNode
+			and '/* Scope of a document: marshals its root element */\n'
+			or '/* Scope of an open '..node.ident..': marshals its children */\n')
+		scopeDefs:append('class Marshaller::'..node.scope..' {\npublic:\n')
+		local kids = children(node)
+		table.map(kids, function(_, child)
+			local sig = (child.scope and 'Marshaller::'..child.scope or 'void')
+				..' %smarshal_'..child.ident..'(const '..elmType(child)
+				..'& obj) const'
+			scopeDefs:append('\t'..sig:format('')..';\n')
+			scopeFns:append(sig:format('Marshaller::'..node.scope..'::')..' {\n\t'
+				..(child.scope and 'return ' or '')..'m_->open_'..child.ident
+				..'_(at_, obj);\n}\n\n')
+		end)
+		-- the document of a schema without elements has nothing to marshal
+		scopeDefs:append('private:\n\tfriend class Marshaller;\n\t'..node.scope
+			..(#kids > 0 and '(Marshaller* m, At_ at) : m_(m), at_(at) {}\n'
+				..'\tMarshaller* m_;\n\tAt_ at_;\n'
+				or '(Marshaller*, At_) {}\n')..'};\n\n')
+	end)
+
+	-- open_<element>_: closes what is open below the parent scope, then writes
+	-- the start tag (a leaf whole). Literal text is folded into one append.
+	table.map(depOrderByIdent, function(_, node)
+		local name, leaf = node.ident, isLeaf(node)
+		local body = stringBuffer:new()
+		local pending = '<'..elmQName(node)
+		local function flush(ind)
+			if pending ~= '' then body:append(appendLit(pending, ind)) end
+			pending = ''
+		end
+		-- a document root declares the namespaces
+		local parents = childParents[node] or {}
+		if xmlnsDecls ~= '' and parents[elmId(rootNode)] then
+			if next(parents, next(parents)) then
+				flush('\t')
+				body:append('\tif (!parent.depth) {\n'..appendLit(xmlnsDecls, '\t\t')
+					..'\t}\n')
+			else
+				pending = pending..xmlnsDecls
+			end
+		end
+		table.map(nodeAttrs(node), function(_, f)
+			local open = ' '..attrQName(f.a)..'="'
+			if attrOmittable(f) then
+				flush('\t')
+				body:append('\tif (obj.'..f.mem..') {\n'..appendLit(open, '\t\t')
+					..marshalField(f, '\t\t', true)..appendLit('"', '\t\t')..'\t}\n')
+			else
+				pending = pending..open
+				flush('\t')
+				body:append(marshalField(f, '\t', true))
+				pending = '"'
+			end
+		end)
+		local content = contentField(node)
+		if leaf and not content then
+			pending = pending..'/>'
+		else
+			pending = pending..'>'
+			if content then
+				flush('\t')
+				body:append(marshalField(content, '\t', false))
+			end
+			if leaf then pending = pending..'</'..elmQName(node)..'>' end
+		end
+		flush('\t')
+		body = body:str()
+
+		openDecls:append('\t'..(leaf and 'void' or node.scope)..' open_'..name
+			..'_(At_ parent, const '..elmType(node)..'& obj);\n')
+		opens:append((leaf and 'void' or 'Marshaller::'..node.scope)
+			..' Marshaller::open_'..name..'_(At_ parent, const '..elmType(node)
+			..'&'..(body:find('obj.', 1, true) and ' obj' or '')..') {\n'
+			..'\tif (!closeTo_(parent)) {\n\t\treturn'
+			..(leaf and '' or ' '..node.scope..'(this, At_())')..';\n\t}\n'..body
+			..(leaf and '' or '\treturn '..node.scope..'(this, push_('..elmId(node)
+				..'));\n')
+			..'}\n\n')
+	end)
+	table.map(depOrderByHash, function(_, node)
+		if not isLeaf(node) then
+			closes:append('\tcase '..elmId(node)..':\n'
+				..appendLit('</'..elmQName(node)..'>', '\t\t')..'\t\tbreak;\n')
+		end
+	end)
+	H.scopeFwd, H.scopes, H.opens = fwd:str(), scopeDefs:str(), openDecls:str()
+	S.scopes, S.opens, S.closes = scopeFns:str(), opens:str(), closes:str()
+
+	-- Marshaller::<Type>, the writer of one value of each type in use
+	local typeFwd, typeDefs = stringBuffer:new(), stringBuffer:new()
+	local function typeClass(cls, body)
+		if not usedCls[cls] then return end
+		typeFwd:append('\tclass '..cls..';\n')
+		typeDefs:append('class Marshaller::'..cls..' {\npublic:\n'..body..'};\n\n')
+	end
+	table.map(cpp_numberTypes, function(_, t)
+		typeClass(t.cls, table.concat({
+			'\tstatic void marshal(Marshaller& m, ', t.ctype, ' v) {\n',
+			'\t\tchar buf[', t.kind == 'float' and '48' or '32', '];\n',
+			'\t\tconst int n = std::snprintf(buf, sizeof(buf), ', t.fmt, ', v);\n',
+			'\t\tm.append_(buf, static_cast<std::size_t>(n));\n',
+			'\t}\n',
+		}))
+	end)
+	typeClass('Bool', [==[
+	static void marshal(Marshaller& m, bool v) {
+		v ? m.append_(STR_W_SZ("true")) : m.append_(STR_W_SZ("false"));
+	}
+]==])
+	typeClass('String', [==[
+	/* escapes markup; quotes only inside an attribute value */
+	static void marshal(Marshaller& m, const char* s, bool isAttr) {
+		if (!s) {
+			return;
+		}
+		const char* run = s;
+		for (; *s; ++s) {
+			const char* esc = nullptr;
+			switch (*s) {
+			case '&':
+				esc = "&amp;";
+				break;
+			case '<':
+				esc = "&lt;";
+				break;
+			case '>':
+				esc = "&gt;";
+				break;
+			case '"':
+				esc = isAttr ? "&quot;" : nullptr;
+				break;
+			case '\'':
+				esc = isAttr ? "&apos;" : nullptr;
+				break;
+			default:
+				break;
+			}
+			if (esc) {
+				m.append_(run, static_cast<std::size_t>(s - run));
+				m.append_(esc, std::strlen(esc));
+				run = s + 1;
+			}
+		}
+		m.append_(run, static_cast<std::size_t>(s - run));
+	}
+]==])
+	typeClass('Base64', [==[
+	/* encodes straight into the output buffer */
+	static void marshal(Marshaller& m, const uint8_t* p, std::size_t n) {
+		if (!p || !n) {
+			return;
+		}
+		base64_encodestate state;
+		base64_init_encodestate(&state);
+		state.chars_per_line = 0;
+		const std::size_t at = m.buf_.size();
+		m.buf_.resize(at + base64_encode_length(n, &state));
+		char* out = m.buf_.data() + at;
+		std::size_t len = base64_encode_block(p, n, out, &state);
+		len += base64_encode_blockend(out + len, &state);
+		m.buf_.resize(at + len);
+	}
+]==])
+	typeClass('Hex', [==[
+	static void marshal(Marshaller& m, const uint8_t* p, std::size_t n) {
+		static const char digits[] = "0123456789ABCDEF";
+		for (std::size_t i = 0; i < n; ++i) {
+			const char pair[2] = {digits[p[i] >> 4], digits[p[i] & 15]};
+			m.append_(pair, 2);
 		}
 	}
+]==])
+	H.types = typeFwd:str()
+	if H.types ~= '' then
+		H.types = 'protected:\n\t/* writers of one value, by type */\n'..H.types
+	end
+	S.types = typeDefs:str()
+][@lua -- helpers of the .cpp, each emitted only when called (see `use`)
+	local out = stringBuffer:new()
+	local function helper(name, text)
+		if used[name] then out:append(text..'\n') end
+	end
+	helper('nextToken_', [==[
+/* The next whitespace-separated token of s, which moves past it; NULL at the end */
+static const char* nextToken_(const char*& s) {
+	while (isSpace_(*s)) ++s;
+	if (!*s) return nullptr;
+	const char* token = s;
+	while (*s && !isSpace_(*s)) ++s;
+	return token;
+}
+]==])
+	helper('countTokens_', [==[
+static std::size_t countTokens_(const char* s) {
+	std::size_t n = 0;
+	while (nextToken_(s)) ++n;
+	return n;
+}
+]==])
+	helper('parseList_', [==[
+/* Parses each token of s into out; returns their number */
+template <typename T>
+static std::size_t parseList_(const char* s, T* out, T (*parse)(const char*)) {
+	std::size_t n = 0;
+	for (const char* token = nextToken_(s); token; token = nextToken_(s)) {
+		out[n++] = parse(token);
+	}
+	return n;
+}
+]==])
+	helper('splitTokens_', [==[
+/* Copies the tokens of s behind the count + 1 pointers of out, a
+   NULL-terminated array of them */
+static void splitTokens_(const char* s, const char** out, std::size_t count) {
+	char* at = reinterpret_cast<char*>(out + count + 1);
+	std::size_t i = 0;
+	for (const char* token = nextToken_(s); token; token = nextToken_(s)) {
+		const std::size_t n = static_cast<std::size_t>(s - token);
+		std::memcpy(at, token, n);
+		at[n] = '\0';
+		out[i++] = at;
+		at += n + 1;
+	}
+	out[i] = nullptr;
+}
+]==])
+	helper('hexValue_', [==[
+static int hexValue_(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+]==])
+	helper('decodeHex_', [==[
+/* Lenient: skips what is not a hex digit and drops a trailing odd nibble */
+static std::size_t decodeHex_(const char* s, std::size_t len, uint8_t* out) {
+	std::size_t n = 0;
+	int high = -1;
+	for (std::size_t i = 0; i < len; ++i) {
+		const int v = hexValue_(s[i]);
+		if (v < 0) continue;
+		if (high < 0) {
+			high = v;
+		} else {
+			out[n++] = static_cast<uint8_t>((high << 4) | v);
+			high = -1;
+		}
+	}
+	return n;
+}
+]==])
+	helper('decodeHexMax_', [==[
+/* bytes decodeHex_ needs for len characters; never 0 */
+static std::size_t decodeHexMax_(std::size_t len) {
+	return len / 2 + 1;
+}
+]==])
+	helper('decodeBase64_', [==[
+static std::size_t decodeBase64_(const char* s, std::size_t len, uint8_t* out) {
+	base64_decodestate state;
+	base64_init_decodestate(&state);
+	return base64_decode_block(s, len, out, &state);
+}
+]==])
+	helper('decodeBase64Max_', [==[
+/* bytes decodeBase64_ may touch for len characters */
+static std::size_t decodeBase64Max_(std::size_t len) {
+	return base64_decode_maxlength(len);
+}
+]==])
+	helper('decodeList_', [==[
+/* Decodes the tokens of s into the bytes behind the count + 1 items of out */
+static void decodeList_(const char* s, Binary* out, std::size_t count,
+		std::size_t (*decode)(const char*, std::size_t, uint8_t*)) {
+	uint8_t* at = reinterpret_cast<uint8_t*>(out + count + 1);
+	std::size_t i = 0;
+	for (const char* token = nextToken_(s); token; token = nextToken_(s)) {
+		out[i].data_ = at;
+		out[i].size_ = decode(token, static_cast<std::size_t>(s - token), at);
+		at += out[i++].size_;
+	}
+	out[i].data_ = nullptr;
+	out[i].size_ = 0;
+}
+]==])
+	-- Numbers parse as in the C targets: a missing or out-of-range value is 0
+	-- and text after the number is ignored.
+	table.map(cpp_numberTypes, function(_, t)
+		if t.kind == 'float' then
+			helper(t.parse, 'static '..t.ctype..' '..t.parse
+				..'(const char* s) {\n\treturn '..t.fromText..';\n}\n')
+			return
+		end
+		local range = ''
+		if t.bits < 64 then
+			local limit = (t.signed and 'INT' or 'UINT')..t.bits
+			range = (t.signed and ' || v < '..limit..'_MIN' or '')..' || v > '
+				..limit..'_MAX'
+		end
+		helper(t.parse, table.concat({
+			'static ', t.ctype, ' ', t.parse, '(const char* s) {\n',
+			'\tchar* end;\n',
+			'\terrno = 0;\n',
+			'\tconst ', t.long, ' v = ', t.strto, '(s, &end, 10);\n',
+			'\treturn (errno || end == s', range, ') ? 0 : static_cast<',
+			t.ctype, '>(v);\n',
+			'}\n',
+		}))
+	end)
+	helper('parseBool_', [==[
+/* true for the token "true" or "1" */
+static bool parseBool_(const char* s) {
+	while (isSpace_(*s)) ++s;
+	std::size_t n = 0;
+	while (s[n] && !isSpace_(s[n])) ++n;
+	return (4 == n && !std::strncmp(s, "true", 4)) || (1 == n && '1' == *s);
+}
+]==])
+	helper('strSize_', [==[
+/* bytes of a string with its NUL; 0 for NULL */
+static std::size_t strSize_(const char* s) {
+	return s ? std::strlen(s) + 1 : 0;
+}
+]==])
+	helper('sizeOf_', [==[
+/* bytes a copy of the n items of p takes behind an element; 0 for NULL */
+template <typename T>
+static std::size_t sizeOf_(const T* p, std::size_t n) {
+	return p ? roundUp_(n * sizeof(T)) : 0;
+}
+]==])
+	helper('copy_', [==[
+/* Copies the n items of p to `at`, which moves past them; NULL stays NULL */
+template <typename T>
+static const T* copy_(const T* p, std::size_t n, char*& at) {
+	if (!p) return nullptr;
+	void* out = at;
+	std::memcpy(out, p, n * sizeof(T));
+	at += roundUp_(n * sizeof(T));
+	return static_cast<const T*>(out);
+}
+]==])
+	helper('sizeOfStrs_', [==[
+static std::size_t sizeOfStrs_(const char* const* p, std::size_t n) {
+	if (!p) return 0;
+	std::size_t size = n * sizeof(const char*);
+	for (std::size_t i = 0; i < n; ++i) size += strSize_(p[i]);
+	return roundUp_(size);
+}
+]==])
+	helper('copyStrs_', [==[
+/* As copy_, for n strings: the pointers, then the texts */
+static const char* const* copyStrs_(const char* const* p, std::size_t n, char*& at) {
+	if (!p) return nullptr;
+	const char** out = reinterpret_cast<const char**>(at);
+	char* text = reinterpret_cast<char*>(out + n);
+	for (std::size_t i = 0; i < n; ++i) {
+		const std::size_t size = strSize_(p[i]);
+		out[i] = p[i] ? text : nullptr;
+		if (size) std::memcpy(text, p[i], size);
+		text += size;
+	}
+	at += roundUp_(static_cast<std::size_t>(text - at));
 	return out;
 }
-
-/* Round-trip float/double/long double formatting: max_digits10 preserves the
-   exact value, unlike std::to_string's fixed 6 fractional digits. */
-template <typename T>
-inline std::string xml_ftoa(T v) {
-	std::ostringstream os;
-	os << std::setprecision(std::numeric_limits<T>::max_digits10) << v;
-	return os.str();
+]==])
+	helper('sizeOfBins_', [==[
+static std::size_t sizeOfBins_(const Binary* p, std::size_t n) {
+	if (!p) return 0;
+	std::size_t size = n * sizeof(Binary);
+	for (std::size_t i = 0; i < n; ++i) size += p[i].size_;
+	return roundUp_(size);
 }
-
-/* Narrow a parsed integer to a fixed-width type, rejecting out-of-range input
-   rather than silently wrapping. stoll/stoull already throw past 64 bits; these
-   catch the narrowing step. */
-template <typename T>
-inline T xml_narrowS(long long w) {
-	if (w < static_cast<long long>(std::numeric_limits<T>::min()) ||
-	    w > static_cast<long long>(std::numeric_limits<T>::max()))
-		throw std::runtime_error("integer value out of range");
-	return static_cast<T>(w);
+]==])
+	helper('copyBins_', [==[
+/* As copy_, for n binaries: the items, then the bytes */
+static const Binary* copyBins_(const Binary* p, std::size_t n, char*& at) {
+	if (!p) return nullptr;
+	Binary* out = reinterpret_cast<Binary*>(at);
+	uint8_t* bytes = reinterpret_cast<uint8_t*>(out + n);
+	for (std::size_t i = 0; i < n; ++i) {
+		if (p[i].size_) std::memcpy(bytes, p[i].data_, p[i].size_);
+		out[i].data_ = bytes;
+		out[i].size_ = p[i].size_;
+		bytes += p[i].size_;
+	}
+	at += roundUp_(static_cast<std::size_t>(reinterpret_cast<char*>(bytes) - at));
+	return out;
 }
-template <typename T>
-inline T xml_narrowU(unsigned long long w) {
-	if (w > static_cast<unsigned long long>(std::numeric_limits<T>::max()))
-		throw std::runtime_error("integer value out of range");
-	return static_cast<T>(w);
+]==])
+	helper('grow_', [==[
+/* scratch memory of a parsed list or binary attribute */
+typedef std::vector<char, allocator<char> > Bytes_;
+static void* grow_(Bytes_& mem, std::size_t n) {
+	mem.resize(n);
+	return mem.data();
 }
+]==])
+	S.helpers = out:str()
+	S.b64 = (used.decodeBase64_ or usedCls.Base64)
+		and 'extern "C" {\n#include "b64/cencode.h"\n#include "b64/cdecode.h"\n}\n'
+		or ''
+]/* command to split output: csplit - '/\/\* FILE: /' {*} */
+/* FILE: [@lua return cns]_common.h */
+/* This file was generated by xsdb */
+#ifndef [@lua return CNS]_COMMON_H
+#define [@lua return CNS]_COMMON_H
+#include <cstddef>
+#include <cstdint>
 
-} /* namespace xml */
+namespace [@lua return cns] {
+
+enum Error {
+	ERR_NONE = 0,
+	ERR_MALFORMED,			/* not well-formed, or the document ended early */
+	ERR_UNEXPECTED_ELEMENT,	/* an element the schema does not allow there */
+	ERR_STRAY_TEXT,			/* text in an element that has no text content */
+	ERR_FACET,				/* a value violates a facet of its type */
+	ERR_NESTING,			/* marshalling on a scope that is closed */
+	ERR_NO_MEMORY,
+	ERR_EXCEPTION			/* a hook or a factory threw */
+};
+
+class Factory;
+
+/* one item of a list of binaries */
+struct Binary {
+	const uint8_t* data_;
+	std::size_t size_;
+};
+
+/* Base of every element. An element made by a Factory lives in one block of
+   that factory's memory together with what its pointers refer to, and is
+   freed by `delete` (std::unique_ptr); the factory must outlive it. */
+class Element {
+public:
+	virtual ~Element();
+	/* construction in factory memory only: a plain `new` does not compile */
+	static void* operator new(std::size_t, void* p) { return p; }
+	static void operator delete(void*, void*) {}
+	static void operator delete(void* p);
+	/* Factory memory for an element of n bytes with `extra` bytes behind it,
+	   which start at extra_(); NULL when out of memory */
+	static void* allocate_(const Factory& factory, std::size_t n, std::size_t extra);
+	static void* extra_(void* obj, std::size_t n);
+protected:
+	Element() {}
+	/* a block that remembers its factory, and its release */
+	static void* alloc_(const Factory& factory, std::size_t n);
+	static void free_(void* p);
+};
+
+} /* namespace [@lua return cns] */
 
 #endif
 
-/* FILE: xml_[@lua return schemaName].h */
+/* FILE: [@lua return cns]_[@lua return schemaName].h */
 /* This file was generated by xsdb */
-#ifndef XML_[@lua return schemaName:upper()]_HPP
-#define XML_[@lua return schemaName:upper()]_HPP
+#ifndef [@lua return CNS]_[@lua return guardName]_HPP
+#define [@lua return CNS]_[@lua return guardName]_HPP
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
-#include <memory>
-#include <utility>
-#include <functional>
-#include <initializer_list>
-#include <cctype>
-#include <cstring>
-#include <exception>
 #include <expat.h>
-#include "xml_common.h"
-[@lua
-	-- libb64's C++ wrappers expose the base64::encoder/decoder builders
-	if usesBase64 then
-		return '#include <b64/encode.h>\n#include <b64/decode.h>\n'
-	end
-	return ''
-]
-namespace xml {
+#include "[@lua return cns]_common.h"
 
-[@lua -- scalar codecs reachable from the inline element methods; inline so both
-	-- translation units share one definition (ODR-safe).
-	local outbuf = stringBuffer:new()
-	if usesBase64 then
-		outbuf:append([[
-inline std::string xml_b64Encode(const std::vector<uint8_t>& in) {
-	// builder default chars_per_line is 0, so no line-wrapping newlines
-	base64::encoder enc = base64::encoder_builder().build();
-	std::vector<char> buf((in.size() / 3 + 1) * 4 + 4);
-	std::streamsize n = enc.encode(
-		reinterpret_cast<const char*>(in.data()),
-		static_cast<std::streamsize>(in.size()), buf.data());
-	n += enc.encode_end(buf.data() + n);
-	return std::string(buf.data(), n);
-}
-inline std::vector<uint8_t> xml_b64Decode(const std::string& in) {
-	base64::decoder dec = base64::decoder_builder().build();
-	std::vector<char> buf(in.size() + 1);
-	std::streamsize n = dec.decode(in.data(),
-		static_cast<std::streamsize>(in.size()), buf.data());
-	return std::vector<uint8_t>(buf.data(), buf.data() + n);
-}
-]])
-	end
-	if usesHex then
-		outbuf:append([[
-inline std::string xml_hexEncode(const std::vector<uint8_t>& in) {
-	static const char tbl[] = "0123456789ABCDEF";
-	std::string s;
-	s.reserve(in.size() * 2);
-	for (uint8_t b : in) { s.push_back(tbl[b >> 4]); s.push_back(tbl[b & 0xF]); }
-	return s;
-}
-inline std::vector<uint8_t> xml_hexDecode(const std::string& in) {
-	auto nib = [](char c) -> int {
-		if (c >= '0' && c <= '9') return c - '0';
-		if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-		if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-		return -1;
-	};
-	std::vector<uint8_t> out;
-	int hi = -1;
-	for (char c : in) {
-		int v = nib(c);
-		if (v < 0) continue;
-		if (hi < 0) hi = v;
-		else { out.push_back(static_cast<uint8_t>((hi << 4) | v)); hi = -1; }
-	}
-	return out;
-}
-]])
-	end
-	return outbuf:str()
-]
-/* Polymorphic base for every marshalled element: lets the parse stack hold
-   heterogeneous elements as unique_ptr<Element> and dispatch unmarshalling
-   without a union or a hand-rolled type switch. */
-class Element {
+namespace [@lua return cns] {
+
+/* Element ids: the `parent` of an unmarshal hook (ELMID_document for a
+   document root). An id is the hash of the element's name. */
+enum ElementId : uint32_t {
+	ELMID_document = 0,
+[@lua return H.ids]};
+
+[@lua return H.elements]template <typename T> class allocator;
+
+/* Makes the elements an Unmarshaller delivers and is the source of all the
+   memory a Marshaller or Unmarshaller uses. Subclass it to create subclasses
+   of the elements. */
+class Factory {
 public:
-	virtual ~Element() {}
-	/* assign accumulated character data to the element's content member */
-	virtual void setContent(const std::string& text) = 0;
-	/* throw std::runtime_error on a facet violation (D contract) */
-	virtual void validate() const {}
+	/* p == NULL allocates, n == 0 frees and returns NULL, else resizes */
+	typedef void* (*ReallocFn)(void* ctx, void* p, std::size_t n);
+	explicit Factory(ReallocFn fn = &stdRealloc_, void* ctx = nullptr)
+		: fn_(fn), ctx_(ctx) {}
+	virtual ~Factory();
+	/* One per element, with the arguments of its constructor. What they point
+	   at is valid only during the call: the default copies it into the block
+	   of the element (Element::allocate_). NULL when out of memory. */
+[@lua return H.creates]protected:
+	void* realloc(void* p, std::size_t n) const { return fn_(ctx_, p, n); }
+private:
+	friend class Element;
+	friend class Unmarshaller;
+	template <typename T> friend class allocator;
+	static void* stdRealloc_(void* ctx, void* p, std::size_t n);
+	ReallocFn fn_;
+	void* ctx_;
 };
 
-/* expat NS-expands a qualified name to "uri:local"; take the local part. In the
-   header (static inline, no exported symbol) so the .cpp unmarshal definitions
-   can use it. */
-static inline const char* localName_(const char* name) {
-	const char* p = std::strrchr(name, ':');
-	return p ? p + 1 : name;
+/* allocator of the containers, over the memory of a Factory */
+template <typename T>
+class allocator {
+public:
+	typedef T value_type;
+	explicit allocator(const Factory& factory) : factory_(&factory) {}
+	template <typename U>
+	allocator(const allocator<U>& other) : factory_(other.factory_) {}
+	T* allocate(std::size_t n) {
+		return static_cast<T*>(factory_->realloc(nullptr, n * sizeof(T)));
+	}
+	void deallocate(T* p, std::size_t) { factory_->realloc(p, 0); }
+	template <typename U>
+	bool operator==(const allocator<U>& other) const { return factory_ == other.factory_; }
+	template <typename U>
+	bool operator!=(const allocator<U>& other) const { return factory_ != other.factory_; }
+private:
+	template <typename U> friend class allocator;
+	const Factory* factory_;
+};
+
+/* Parses documents. Subclass it and override the hook of each element wanted:
+   an element is delivered at its end tag, so children come before parents. */
+class Unmarshaller {
+public:
+	/* a NULL factory is one over std::realloc; a given one must outlive this */
+	explicit Unmarshaller(const Factory* factory = nullptr);
+	virtual ~Unmarshaller();
+	/* Parses the next piece of a document; isDocEnd marks its last. False
+	   after an error, which drops the rest of that document. */
+	bool unmarshal(const char* data, std::size_t len, bool isDocEnd);
+	/* the first error of the current document, and its description */
+	Error error() const { return error_; }
+	const char* errorMessage() const { return what_; }
+protected:
+	/* obj is never NULL and is deleted after the call; parent is the
+	   enclosing element */
+[@lua return H.hooks]private:
+	Unmarshaller(const Unmarshaller&) = delete;
+	Unmarshaller& operator=(const Unmarshaller&) = delete;
+	typedef void (Unmarshaller::*Finish_)(Element& base, ElementId parent, const char* text, std::size_t n);
+	/* an open element */
+	struct Rec_ {
+		ElementId id;
+		const char* name;
+		Finish_ finish;
+		std::unique_ptr<Element> obj;
+		std::size_t textAt;	/* start of its text in text_ */
+		bool wantsText;
+	};
+	static void XMLCALL startThunk_(void* self, const XML_Char* name, const XML_Char** attrs);
+	static void XMLCALL endThunk_(void* self, const XML_Char* name);
+	static void XMLCALL charsThunk_(void* self, const XML_Char* text, int len);
+	static void* expatMalloc_(std::size_t n);
+	static void* expatRealloc_(void* p, std::size_t n);
+	static void expatFree_(void* p);
+	template <typename Call> void guarded_(Call call);
+	void onStart_(const XML_Char* name, const XML_Char** attrs);
+	void onEnd_();
+	void onChars_(const XML_Char* text, int len);
+	void reset_();
+	void setError_(Error error, const char* what, const char* name);
+	void fail_(Error error, const char* what, const char* name);
+	void push_(ElementId id, const char* name, Finish_ finish, bool wantsText, std::unique_ptr<Element> obj);
+[@lua return H.unmarshalPrivs]	const Factory* factory_;
+	XML_Parser parser_;
+	Error error_;
+	bool failed_;
+	char what_[160];
+	std::vector<Rec_, allocator<Rec_> > stack_;
+	std::vector<char, allocator<char> > text_;
+};
+
+/* Writes documents. marshalBegin() gives the scope of a document; marshal_<child>
+   on a scope writes that child and, when the child has children of its own,
+   returns its scope. Scopes are handles to copy freely: marshalling on an
+   outer one closes the elements still open inside it. Marshalling on a closed
+   scope, or a second document root, sets error() to ERR_NESTING. */
+class Marshaller {
+public:
+[@lua return H.scopeFwd]	/* a NULL factory is one over std::realloc; a given one must outlive this */
+	explicit Marshaller(const Factory* factory = nullptr);
+	/* Starts a document and clears error() */
+	Document marshalBegin();
+	/* Takes the text written so far; isDocEnd first closes the document */
+	std::string flush(bool isDocEnd);
+	Error error() const { return error_; }
+[@lua return H.types]private:
+	Marshaller(const Marshaller&) = delete;
+	Marshaller& operator=(const Marshaller&) = delete;
+	/* a scope: its depth in open_ (0 is the document) and what opened it */
+	struct At_ {
+		uint32_t depth;
+		uint32_t serial;
+	};
+	struct Open_ {
+		ElementId id;
+		uint32_t serial;
+	};
+	void append_(const char* s, std::size_t n);
+	bool closeTo_(At_ at);
+	void unwind_(std::size_t depth);
+	void close_(ElementId id);
+	At_ push_(ElementId id);
+[@lua return H.opens]	std::vector<char, allocator<char> > buf_;
+	std::vector<Open_, allocator<Open_> > open_;
+	uint32_t serial_;
+	uint32_t doc_;	/* serial of the open document, 0 when there is none */
+	bool rooted_;	/* the document has its root element */
+	Error error_;
+};
+
+[@lua return H.scopes]} /* namespace [@lua return cns] */
+
+#endif
+
+/* FILE: [@lua return cns]_[@lua return schemaName].cpp */
+/* This file was generated by xsdb */
+#include <cerrno>
+#include <cinttypes>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <utility>
+#include "[@lua return cns]_[@lua return schemaName].h"
+[@lua return S.b64]
+/* a string literal and its length, as two arguments */
+#define STR_W_SZ(s) ("" s), (sizeof(s) - 1)
+
+namespace [@lua return cns] {
+
+/* in front of every block of Element::alloc_ */
+union Header_ {
+	const Factory* factory;
+	std::max_align_t align;
+};
+
+/* n rounded up to the strictest alignment */
+static std::size_t roundUp_(std::size_t n) {
+	const std::size_t a = alignof(std::max_align_t);
+	return (n + a - 1) / a * a;
 }
 
-/* seed-0 sdbm; matches the codegen sdbm_hash so element/attribute dispatch and
-   enum validation can switch on the hash instead of a strcmp chain. */
-static inline unsigned sdbmHash_(const char* s) {
-	unsigned hash = 0;
-	for (; *s; ++s)
-		hash = (unsigned)(*s) + (hash << 6) + (hash << 16) - hash;
+Element::~Element() {}
+
+void* Element::alloc_(const Factory& factory, std::size_t n) {
+	Header_* h = static_cast<Header_*>(factory.realloc(nullptr, sizeof(Header_) + n));
+	if (!h) return nullptr;
+	h->factory = &factory;
+	return h + 1;
+}
+
+void Element::free_(void* p) {
+	if (!p) return;
+	Header_* h = static_cast<Header_*>(p) - 1;
+	h->factory->realloc(h, 0);
+}
+
+void Element::operator delete(void* p) {
+	free_(p);
+}
+
+void* Element::allocate_(const Factory& factory, std::size_t n, std::size_t extra) {
+	return alloc_(factory, roundUp_(n) + extra);
+}
+
+void* Element::extra_(void* obj, std::size_t n) {
+	return static_cast<char*>(obj) + roundUp_(n);
+}
+
+/* the hash that labels the element, attribute and enumeration cases */
+static uint32_t sdbmHash_(const char* s) {
+	uint32_t hash = 0;
+	for (; *s; ++s) hash = static_cast<uint32_t>(*s) + (hash << 6) + (hash << 16) - hash;
 	return hash;
 }
 
-/* each element's static unmarshal() takes the Factory (defined below) */
-class Factory;
+static bool isSpace_(char c) {
+	return ' ' == c || '\t' == c || '\n' == c || '\r' == c;
+}
 
-[@lua -- per-element classes: const attributes, value ctor + static unmarshal
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		-- emit the element/type annotation (#4) above its class
-		outbuf:append(docComment(node.documentation, 'c', ''))
-		outbuf:append('class '..node.ident..' : public Element {\npublic:\n')
-		-- attributes are const, injected once by the ctor; an optional attr (no
-		-- default/fixed) is unique_ptr<T> (nullptr = absent). `attrs` is in
-		-- declaration order and drives the ctor params and copy ctor.
-		local attrs = nodeAttrs(node)
-		table.map(attrs, function(_, m)
-			outbuf:append(docComment(m.a.documentation, 'c', '\t'))
-			outbuf:append(m.nullable
-				and ('\tconst std::unique_ptr<'..m.ctype..'> '..m.ident..'_;\n')
-				or ('\tconst '..m.ctype..' '..m.ident..'_;\n'))
-		end)
-		local hasContent = next(node.content) ~= nil
-		if hasContent then
-			local ct = cpp_narrowCType(node.content.type, node.content.facets)
-			outbuf:append('\t'..ct.cppType()..' content_ = {};\n')
-		end
-		-- value ctor injects the parsed attributes (no default ctor when
-		-- attributed); content is filled later by setContent.
-		local hasNullable = false
-		table.map(attrs, function(_, m)
-			if m.nullable then hasNullable = true end
-		end)
-		if #attrs > 0 then
-			local params, inits = {}, {}
-			table.map(attrs, function(_, m)
-				params[#params + 1] = attrParamType(m)..' '..m.ident
-				inits[#inits + 1] = m.ident..'_(std::move('..m.ident..'))'
-			end)
-			outbuf:append('\t'..node.ident..'('..table.concat(params, ', ')
-				..')\n\t\t: '..table.concat(inits, ', ')..' {}\n')
-			-- const members delete the implicit copy ctor when a unique_ptr is
-			-- present; emit a deep-copying one (all members, declaration order).
-			if hasNullable then
-				local cinits = {}
-				table.map(attrs, function(_, m)
-					cinits[#cinits + 1] = m.nullable
-						and (m.ident..'_(o.'..m.ident..'_ ? new '..m.ctype..'(*o.'
-							..m.ident..'_) : nullptr)')
-						or (m.ident..'_(o.'..m.ident..'_)')
-				end)
-				if hasContent then cinits[#cinits + 1] = 'content_(o.content_)' end
-				outbuf:append('\t'..node.ident..'(const '..node.ident
-					..'& o)\n\t\t: '..table.concat(cinits, ', ')..' {}\n')
-			end
-		end
-		-- parse the raw expat attrs and build via the factory (subtype injection)
-		outbuf:append('\tstatic std::unique_ptr<'..node.ident
-			..'> unmarshal(const Factory& f, const char* tagName,'
-			..' const XML_Char** attrs);\n')
-		-- setContent
-		outbuf:append('\tvoid setContent(const std::string& text) override {\n')
-		if hasContent then
-			local ct = cpp_narrowCType(node.content.type, node.content.facets)
-			outbuf:append('\t\t'..ct.parse('text', 'content_'))
-		else
-			outbuf:append('\t\t(void)text;\n')
-		end
-		outbuf:append('\t}\n')
-		outbuf:append('\tvoid validate() const override;\n')
-		outbuf:append('};\n\n')
-	end)
-	return outbuf:str()
-]
-/* Overridable factory: a consumer subclasses this and overrides create() to
-   inject element subtypes. Default returns the generated class. Mirrors the
-   c-xml-expat xml_typeFactory Allocator/Constructor/Destructor triple; here a
-   single virtual covers allocate+construct and unique_ptr covers destroy. */
-class Factory {
-public:
-	virtual ~Factory() {}
-[@lua
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		-- create_ takes the parsed attribute values; override to inject a subtype
-		local attrs = nodeAttrs(node)
-		local params, args = {}, {}
-		table.map(attrs, function(_, m)
-			params[#params + 1] = attrParamType(m)..' '..m.ident
-			args[#args + 1] = 'std::move('..m.ident..')'
-		end)
-		outbuf:append('\tvirtual std::unique_ptr<'..node.ident..'> create_'
-			..node.ident..'('..table.concat(params, ', ')..') const {\n'
-			..'\t\treturn std::unique_ptr<'..node.ident..'>(new '..node.ident
-			..'('..table.concat(args, ', ')..'));\n\t}\n')
-	end)
-	return outbuf:str()
-]};
+[@lua return S.helpers]void* Factory::stdRealloc_(void*, void* p, std::size_t n) {
+	if (!n) {
+		std::free(p);
+		return nullptr;
+	}
+	return std::realloc(p, n);
+}
 
-/* Marshaller: builds XML text on marshal_*(), and on unmarshal() drives expat
-   to rebuild elements, invoking the overridable on_<name> hooks. */
-class Marshaller {
-public:
-	explicit Marshaller(const Factory* factory = nullptr)
-		: factory_(factory) {}
-	virtual ~Marshaller();
+Factory::~Factory() {}
 
-	/* marshal: append element start/attributes/content/end to the buffer */
-[@lua
-	local outbuf = stringBuffer:new()
-	-- document prologue
-	outbuf:append('\tvoid marshalBegin();\n')
-	table.map(depOrderSansRoot, function(_, node)
-		outbuf:append('\tvoid marshal_'..node.ident..'(const '..node.ident
-			..'& obj);\n')
-	end)
-	return outbuf:str()
-]	/* close any still-open tags and return (and clear) the marshalled text */
-	std::string flush(bool isDocEnd);
+[@lua return S.creates][@lua return S.elements]/* the factory to use: the caller's, else one over std::realloc */
+static const Factory& factoryOr_(const Factory* factory) {
+	static const Factory standard;
+	return factory ? *factory : standard;
+}
 
-	/* unmarshal a (possibly partial) chunk; isDocEnd finalises the parse */
-	void unmarshal(const char* data, std::size_t len, bool isDocEnd);
+/* expat's allocation callbacks carry no context: the factory of the parser
+   at work on this thread */
+static thread_local const Factory* tlsFactory_ = nullptr;
 
-	/* overridable per-element notification, invoked on each closed element */
-[@lua
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		outbuf:append('\tvirtual void on_'..node.ident..'(const '..node.ident
-			..'& obj) { (void)obj; }\n')
-	end)
-	return outbuf:str()
-]
-private:
-	/* expat is a C API: member-function pointers cannot cross its ABI, so the
-	   handlers are static thunks that recover `this` from XML_GetUserData and
-	   forward to the onStart/onEnd/onChars members. */
-	static void XMLCALL startThunk_(void* userData, const XML_Char* name,
-	                                const XML_Char** attrs);
-	static void XMLCALL endThunk_(void* userData, const XML_Char* name);
-	static void XMLCALL charsThunk_(void* userData, const XML_Char* s,
-	                                int len);
-	void onStart(const char* tagName, const XML_Char** attrs);
-	void onEnd();
-	void onChars(const char* s, int len);
-
-	/* one open element being parsed: object, text run, and notify hook.
-	   wantsContent is false for container elements, so char data is dropped.
-	   typeId is this element's class id, read by a child's onStart to resolve
-	   the child tag within its parent's scope (distinct types can share a tag). */
-	struct ParseRec {
-		std::unique_ptr<Element> elem;
-		std::string content;
-		std::function<void(Element*)> notify;
-		bool wantsContent = false;
-		unsigned typeId = 0;
-	};
-	/* one open element being marshalled: its closing tag text */
-	/* id matches the parent with a plain int compare; closeTag is a compile-time
-	   string literal (store the pointer, not a copy) emitted when popped. */
-	struct MarshalRec { unsigned id; const char* closeTag; };
-
-	/* close open tags down to the nearest one whose id is in `ids` (the current
-	   element's declared parents); a recursive node is its own ancestor, so the
-	   enclosing element is resolved at runtime rather than baked in. */
-	void closeToParents_(std::initializer_list<unsigned> ids);
-
-	const Factory* factory_;
-	std::string out_;
-	std::vector<ParseRec> parseStk_;
-	std::vector<MarshalRec> marshalStk_;
-	XML_Parser parser_ = nullptr;
-	std::exception_ptr pending_;
+struct FactoryScope_ {
+	explicit FactoryScope_(const Factory* factory) : outer(tlsFactory_) {
+		tlsFactory_ = factory;
+	}
+	~FactoryScope_() {
+		tlsFactory_ = outer;
+	}
+	const Factory* outer;
 };
 
-} /* namespace xml */
-#endif
-
-/* FILE: xml_[@lua return schemaName].cpp */
-/* This file was generated by xsdb */
-#include "xml_[@lua return schemaName].h"
-#include <cstring>
-#include <cctype>
-[@lua
-	if usesBase64 then
-		return '#include <b64/encode.h>\n#include <b64/decode.h>\n'
-	end
-	return ''
-]
-namespace xml {
-
-static const Factory&
-defaultFactory_() {
-	static const Factory f;
-	return f;
+Unmarshaller::Unmarshaller(const Factory* factory)
+	: factory_(&factoryOr_(factory)), parser_(nullptr), error_(ERR_NONE),
+	  failed_(false), stack_(allocator<Rec_>(*factory_)),
+	  text_(allocator<char>(*factory_)) {
+	what_[0] = '\0';
 }
 
-[@lua -- facet validators (D2): member validate() per element, throws on a miss
-	-- Render `expr` (a C++ field reference) checks for one facet set.
-	local function cppChecks(ct, expr, facets, len)
-		local out = stringBuffer:new()
-		local function guard(op, oks)
-			local kept = {}
-			table.map(oks, function(_, v) if v then kept[#kept + 1] = v end end)
-			if #kept > 0 then
-				out:append('\tif (!('..table.concat(kept, op)
-					..')) throw std::runtime_error("facet");\n')
-			end
-		end
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' then
-				guard(' && ', {c.lo and expr..' >= '..c.lo,
-					c.hi and expr..' <= '..c.hi})
-			elseif c.kind == 'length' then
-				guard(' && ', {c.exact and len..' == '..c.exact,
-					c.min and len..' >= '..c.min, c.max and len..' <= '..c.max})
-			elseif c.kind == 'enum' then
-				-- large string enum: O(1) sdbm hash-switch (reuses sdbmHash_);
-				-- small or numeric enums keep the short-circuiting == chain.
-				local ENUM_HASH_MIN = 8
-				if not ct.numeric and #c.values > ENUM_HASH_MIN then
-					local byHash, order = sdbm_group(c.values)
-					out:append('\tswitch (sdbmHash_(('..expr..').c_str())) {\n')
-					table.map(order, function(_, h)
-						local vs = byHash[h]
-						if #vs == 1 then
-							out:append(('\tcase 0x%xU: break;\n'):format(h))
-						else
-							-- hash collision: confirm the exact literal
-							local ors = {}
-							table.map(vs, function(_, v)
-								ors[#ors + 1] = '('..expr..') == '..cppStr(v)
-							end)
-							out:append(('\tcase 0x%xU:\n'):format(h))
-							out:append('\t\tif ('..table.concat(ors, ' || ')
-								..') break;\n')
-							out:append('\t\tthrow std::runtime_error("facet");\n')
-						end
-					end)
-					out:append('\tdefault: throw std::runtime_error("facet");\n')
-					out:append('\t}\n')
-				else
-					local ors = {}
-					table.map(c.values, function(_, v)
-						ors[#ors + 1] = ct.numeric and (expr..' == '..v)
-							or (expr..' == '..cppStr(v))
-					end)
-					guard(' || ', ors)
-				end
-			end
-		end)
-		return out:str()
-	end
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		local body = stringBuffer:new()
-		if node.content.facets then
-			local ct = cpp_narrowCType(node.content.type, node.content.facets)
-			body:append(cppChecks(ct, 'content_', node.content.facets,
-				'(int)content_.size()'))
-		end
-		table.map(node.attributes, function(name, a)
-			if a.facets then
-				local ct = cpp_narrowCType(a.type, a.facets)
-				local mem = a.ident
-				if attrNullable(a) then
-					-- absent optional has no value to validate; guard on present
-					body:append('\tif ('..mem..'_) {\n'
-						..cppChecks(ct, '(*'..mem..'_)', a.facets,
-							'(int)'..mem..'_->size()')..'\t}\n')
-				else
-					body:append(cppChecks(ct, mem..'_', a.facets,
-						'(int)'..mem..'_.size()'))
-				end
-			end
-		end)
-		outbuf:append('void\n'..node.ident..'::validate() const {\n'
-			..body:str()..'}\n')
-	end)
-	return outbuf:str()
-]
-Marshaller::~Marshaller() {
-	if (parser_) XML_ParserFree(parser_);
+Unmarshaller::~Unmarshaller() {
+	const FactoryScope_ scope(factory_);
+	reset_();
 }
 
-void
-Marshaller::closeToParents_(std::initializer_list<unsigned> ids) {
-	/* pop and close open elements until the top's id is one of `ids`; nothing
-	   matches the root sentinel 0, so {0} closes every open element. */
-	while (!marshalStk_.empty()) {
-		const unsigned top = marshalStk_.back().id;
-		bool isParent = false;
-		for (unsigned id : ids)
-			if (id == top) { isParent = true; break; }
-		if (isParent) break;
-		out_ += marshalStk_.back().closeTag;
-		marshalStk_.pop_back();
+bool Unmarshaller::unmarshal(const char* data, std::size_t len, bool isDocEnd) {
+	if (failed_) {
+		failed_ = !isDocEnd;
+		return false;
 	}
-}
-
-void
-Marshaller::marshalBegin() {
-	/* Each global element is a document root: a well-formed XML document has a
-	   single root, so marshal one global per document -- call marshalBegin() /
-	   flush(true) around each -- rather than concatenating several into one. */
-	out_ += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
-}
-
-[@lua -- marshal_<name> bodies
-	-- Before opening, close every open tag down to the enclosing element so the
-	-- new one nests correctly (mirrors c-xml-expat's marshal_adjustElmStk_). A
-	-- node reachable from more than one parent -- in particular a recursive
-	-- node, which is its own ancestor -- has several candidate parents; close to
-	-- the nearest still-open one at runtime instead of a single statically
-	-- chosen parent, so self/mutual recursion nests right.
-	-- closeToParents_ matches a parent with a plain int compare on elemId (no
-	-- strcmp, no hash collisions); 0 is the root sentinel. elemId is the shared
-	-- per-class id computed in the preamble (keyed on the canonical node).
-	-- parent-id set per element: every node listing it as a dependent, plus the
-	-- root sentinel. Resolve alias dependents to their canonical node so a ref
-	-- and its definition share one id. One level of dependents only -- no
-	-- recursive walk, so a cyclic schema doesn't blow the Lua stack.
-	local parentIds = {}
-	table.map(depOrder, function(_, p)
-		local pid = (p.name == schema.root) and 0 or elemId[p]
-		table.map(p.dependents, function(_, child)
-			local c = child
-			local set = parentIds[c]
-			if not set then set = {}; parentIds[c] = set end
-			local seen = false
-			table.map(set, function(_, v) if v == pid then seen = true end end)
-			if not seen then set[#set + 1] = pid end
-		end)
-	end)
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		outbuf:append('void\nMarshaller::marshal_'..node.ident..'(const '
-			..node.ident..'& obj) {\n')
-		-- close down to the nearest open valid parent (0 = root sentinel)
-		local ids = parentIds[node] or {0}
-		table.sort(ids)
-		outbuf:append('\tcloseToParents_({'..table.concat(ids, ', ')..'});\n')
-		-- start tag (+ xmlns on any global/document-root element); with no
-		-- attributes the ">" folds into the literal so it's a single append.
-		local hasAttrs = next(node.attributes) ~= nil
-		local openTag = '<'..nsQualify(node.name)
-			..(docRoots[node.name] and nsRootDecl() or '')
-		outbuf:append('\tout_ += '..cppStr(hasAttrs and openTag
-			or (openTag..'>'))..';\n')
-		table.map(node.attributes, function(name, a)
-			local ct = cpp_narrowCType(a.type, a.facets)
-			-- a unique_ptr<T> optional attribute is emitted only when present,
-			-- so an absent optional round-trips as absent (not fabricated).
-			-- XML attribute name stays the wire name; the member uses .ident.
-			local nullable = attrNullable(a)
-			local ref = nullable and ('(*obj.'..a.ident..'_)')
-				or ('obj.'..a.ident..'_')
-			-- single-char closer appends as a char (no strlen of a 1-char string)
-			local emit = '\tout_ += '..cppStr(' '..nsQualify(name)..'="')
-				..'; out_ += '..ct.marshal(ref)..'; out_ += \'"\';\n'
-			if nullable then
-				outbuf:append('\tif (obj.'..a.ident..'_) {\n\t'..emit..'\t}\n')
-			else
-				outbuf:append(emit)
-			end
-		end)
-		if hasAttrs then
-			outbuf:append('\tout_ += \'>\';\n')
-		end
-		if next(node.content) then
-			local ct = cpp_narrowCType(node.content.type, node.content.facets)
-			outbuf:append('\tout_ += '..ct.marshal('obj.content_')..';\n')
-		end
-		outbuf:append('\tMarshalRec rec; rec.id = '..elemId[node]
-			..'; rec.closeTag = '..cppStr('</'..nsQualify(node.name)..'>')
-			..';\n')
-		outbuf:append('\tmarshalStk_.push_back(std::move(rec));\n')
-		outbuf:append('}\n')
-	end)
-	return outbuf:str()
-]
-std::string
-Marshaller::flush(bool isDocEnd) {
-	if (isDocEnd) closeToParents_({0});
-	std::string ret;
-	ret.swap(out_);
-	return ret;
-}
-
-/* expat static thunks -> member handlers (the load-bearing C-ABI bridge).
-   A C++ exception must not unwind through expat's C frames, so each thunk
-   catches, stashes it on the marshaller, and stops the parser; unmarshal()
-   rethrows once control is back in C++. */
-void XMLCALL
-Marshaller::startThunk_(void* userData, const XML_Char* name,
-                        const XML_Char** attrs) {
-	Marshaller* m = static_cast<Marshaller*>(userData);
-	try { m->onStart(name, attrs); }
-	catch (...) { m->pending_ = std::current_exception();
-		XML_StopParser(m->parser_, XML_FALSE); }
-}
-void XMLCALL
-Marshaller::endThunk_(void* userData, const XML_Char* name) {
-	(void)name;
-	Marshaller* m = static_cast<Marshaller*>(userData);
-	try { m->onEnd(); }
-	catch (...) { m->pending_ = std::current_exception();
-		XML_StopParser(m->parser_, XML_FALSE); }
-}
-void XMLCALL
-Marshaller::charsThunk_(void* userData, const XML_Char* s,
-                        int len) {
-	Marshaller* m = static_cast<Marshaller*>(userData);
-	try { m->onChars(s, len); }
-	catch (...) { m->pending_ = std::current_exception();
-		XML_StopParser(m->parser_, XML_FALSE); }
-}
-
-[@lua -- per-element unmarshal(): single-pass hash-parse of the raw attrs, then
-	-- build via the factory (subtype injection). Out-of-line so Factory is whole.
-	local function indentLines(s, pre)
-		return (s:gsub('[^\n]+', function(l) return pre..l end))
-	end
-	local function stmt(s) return (s:gsub('%s*$', '')) end
-	local out = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		local attrs = nodeAttrs(node)
-		out:append('std::unique_ptr<'..node.ident..'>\n'..node.ident
-			..'::unmarshal(const Factory& f, const char* tagName,'
-			..' const XML_Char** attrs) {\n')
-		if #attrs > 0 then
-			out:append('\t(void)tagName;\n')
-			table.map(attrs, function(_, m)
-				local ct = cpp_narrowCType(m.a.type, m.a.facets)
-				if m.nullable then
-					out:append('\tstd::unique_ptr<'..m.ctype..'> a_'..m.ident
-						..';\n')
-				else
-					local dv = m.a.default or m.a.fixed
-					out:append('\t'..m.ctype..' a_'..m.ident..' = '
-						..(dv and ct.defaultExpr(dv) or '{}')..';\n')
-				end
-			end)
-			out:append('\tfor (const XML_Char** a = attrs; *a; a += 2) {\n')
-			out:append('\t\tconst char* an = localName_(a[0]);\n')
-			-- dispatch on the wire attribute name; write into the .ident member
-			out:append(indentLines(cppHashSwitch('an', attrs,
-				function(m) return m.name end,
-				function(m)
-					local ct = cpp_narrowCType(m.a.type, m.a.facets)
-					local src = ct.cstrSrc and 'a[1]' or 'av'
-					local pre = ct.cstrSrc and ''
-						or '\t\tconst std::string av(a[1]);\n'
-					local dst = 'a_'..m.ident
-					if ct.parseExpr then
-						local v = ct.parseExpr(src)
-						return pre..'\t\t'..(m.nullable
-							and (dst..'.reset(new '..m.ctype..'('..v..'));')
-							or (dst..' = '..v..';'))..'\n'
-					end
-					if m.nullable then
-						return pre..'\t\t'..m.ctype..' _pv{}; '..stmt(ct.parse(src,
-							'_pv'))..' '..dst..'.reset(new '..m.ctype
-							..'(std::move(_pv)));\n'
-					end
-					return pre..'\t\t'..stmt(ct.parse(src, dst))..'\n'
-				end), '\t'))
-			out:append('\t}\n')
-			local args = {}
-			table.map(attrs, function(_, m)
-				args[#args + 1] = 'std::move(a_'..m.ident..')'
-			end)
-			out:append('\treturn f.create_'..node.ident..'('
-				..table.concat(args, ', ')..');\n')
-		else
-			out:append('\t(void)tagName; (void)attrs;\n')
-			out:append('\treturn f.create_'..node.ident..'();\n')
-		end
-		out:append('}\n')
-	end)
-	return out:str()
-]
-void
-Marshaller::onStart(const char* tagName, const XML_Char** attrs) {
-	const char* local = localName_(tagName);
-	/* resolve the tag within its parent's scope (0 == document root): distinct
-	   types can share a wire tag, so a flat tag switch would misdispatch. */
-	const unsigned parentId =
-		parseStk_.empty() ? 0u : parseStk_.back().typeId;
-	ParseRec rec;
-	/* p-prefixed so the names can't collide with a generated element class used
-	   as a scope (e.g. an element literally named "f" -> `class f`). */
-	const Factory* pFactory = factory_ ? factory_ : &defaultFactory_();
-[@lua -- parent-scoped tag dispatch -> the child's static unmarshal (parses the
-	-- attrs and builds via the factory).
-	local function elemBody(node)
-		local b = stringBuffer:new()
-		b:append('\t\trec.typeId = '..elemId[node]..'U;\n')
-		b:append('\t\trec.elem = '..node.ident
-			..'::unmarshal(*pFactory, tagName, attrs);\n')
-		b:append('\t\trec.notify = [this](Element* pElem) { on_'..node.ident
-			..'(static_cast<'..node.ident..'&>(*pElem)); };\n')
-		-- buffer char data only when the element has text content
-		if next(node.content) then
-			b:append('\t\trec.wantsContent = true;\n')
-		end
-		return b:str()
-	end
-	-- parents = the document root (id 0) plus every element that has children;
-	-- each dispatches its own dependents. Canonicalise alias dependents.
-	local parents = { { id = 0, node = schema.types[schema.root] } }
-	table.map(depOrderSansRoot, function(_, node)
-		if next(node.dependents) then
-			parents[#parents + 1] = { id = elemId[node], node = node }
-		end
-	end)
-	local out = stringBuffer:new()
-	out:append('\tswitch (parentId) {\n')
-	table.map(parents, function(_, p)
-		local kids, seen = {}, {}
-		table.map(p.node.dependents, function(_, child)
-			local c = child
-			if not seen[c.ident] then
-				seen[c.ident] = true; kids[#kids + 1] = c
-			end
-		end)
-		out:append('\tcase '..p.id..'U: {\n')
-		out:append(cppHashSwitch('local', kids,
-			function(node) return node.name end, elemBody))
-		out:append('\t} break;\n')
-	end)
-	out:append('\t}\n')
-	return out:str()
-]	parseStk_.push_back(std::move(rec));
-}
-
-void
-Marshaller::onChars(const char* s, int len) {
-	/* skip char data for container elements (no text content to parse) */
-	if (!parseStk_.empty() && parseStk_.back().wantsContent)
-		parseStk_.back().content.append(s, len);
-}
-
-void
-Marshaller::onEnd() {
-	if (parseStk_.empty()) return;
-	ParseRec rec = std::move(parseStk_.back());
-	parseStk_.pop_back();
-	if (rec.elem) {
-		rec.elem->setContent(rec.content);
-		rec.elem->validate();
-		if (rec.notify) rec.notify(rec.elem.get());
-	}
-}
-
-void
-Marshaller::unmarshal(const char* data, std::size_t len, bool isDocEnd) {
+	const FactoryScope_ scope(factory_);
 	if (!parser_) {
-		parser_ = XML_ParserCreateNS("utf-8", ':');
+		static const XML_Memory_Handling_Suite suite = {
+			&expatMalloc_, &expatRealloc_, &expatFree_
+		};
+		error_ = ERR_NONE;
+		what_[0] = '\0';
+		parser_ = XML_ParserCreate_MM("utf-8", &suite, ":");
+		if (!parser_) {
+			setError_(ERR_NO_MEMORY, "out of memory", "");
+			failed_ = !isDocEnd;
+			return false;
+		}
 		XML_SetUserData(parser_, this);
-		XML_SetElementHandler(parser_, startThunk_, endThunk_);
-		XML_SetCharacterDataHandler(parser_, charsThunk_);
+		XML_SetElementHandler(parser_, &startThunk_, &endThunk_);
+		XML_SetCharacterDataHandler(parser_, &charsThunk_);
 	}
-	const XML_Status status =
-		XML_Parse(parser_, data, static_cast<int>(len), isDocEnd ? 1 : 0);
-	/* capture the error before freeing the parser it belongs to. A handler that
-	   stashed a C++ exception aborts the parse via XML_StopParser, which also
-	   reports XML_STATUS_ERROR; that case is surfaced by rethrowing pending_. */
-	const XML_Error errorCode =
-		(status == XML_STATUS_ERROR) ? XML_GetErrorCode(parser_)
-		                             : XML_ERROR_NONE;
-	if (isDocEnd) {
+	/* expat takes an int length */
+	do {
+		const int chunk = len > INT_MAX ? INT_MAX : static_cast<int>(len);
+		len -= static_cast<std::size_t>(chunk);
+		if (XML_STATUS_OK != XML_Parse(parser_, data, chunk, isDocEnd && !len)) {
+			const XML_Error code = XML_GetErrorCode(parser_);
+			setError_(XML_ERROR_NO_MEMORY == code ? ERR_NO_MEMORY : ERR_MALFORMED,
+				XML_ErrorString(code), "");
+		}
+		data += chunk;
+	} while (len && ERR_NONE == error_);
+	if (ERR_NONE != error_ || isDocEnd) {
+		reset_();
+	}
+	failed_ = ERR_NONE != error_ && !isDocEnd;
+	return ERR_NONE == error_;
+}
+
+void XMLCALL Unmarshaller::startThunk_(void* self, const XML_Char* name, const XML_Char** attrs) {
+	Unmarshaller* u = static_cast<Unmarshaller*>(self);
+	u->guarded_([=] { u->onStart_(name, attrs); });
+}
+
+void XMLCALL Unmarshaller::endThunk_(void* self, const XML_Char*) {
+	Unmarshaller* u = static_cast<Unmarshaller*>(self);
+	u->guarded_([=] { u->onEnd_(); });
+}
+
+void XMLCALL Unmarshaller::charsThunk_(void* self, const XML_Char* text, int len) {
+	Unmarshaller* u = static_cast<Unmarshaller*>(self);
+	u->guarded_([=] { u->onChars_(text, len); });
+}
+
+void* Unmarshaller::expatMalloc_(std::size_t n) {
+	return tlsFactory_->realloc(nullptr, n ? n : 1);
+}
+
+void* Unmarshaller::expatRealloc_(void* p, std::size_t n) {
+	return tlsFactory_->realloc(p, n ? n : 1);
+}
+
+void Unmarshaller::expatFree_(void* p) {
+	if (p) tlsFactory_->realloc(p, 0);
+}
+
+/* Runs a handler unless the document has failed (expat may still call after
+   XML_StopParser). No exception may cross expat's C frames. */
+template <typename Call>
+void Unmarshaller::guarded_(Call call) {
+	if (ERR_NONE != error_) return;
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+	try {
+		call();
+	} catch (...) {
+		fail_(ERR_EXCEPTION, "exception in a hook or factory", "");
+	}
+#else
+	call();
+#endif
+}
+
+void Unmarshaller::onStart_(const XML_Char* name, const XML_Char** attrs) {
+	const ElementId parent = stack_.empty() ? ELMID_document : stack_.back().id;
+	switch (sdbmHash_(name)) {
+[@lua return S.dispatch]	default:
+		break;
+	}
+	(void)attrs;
+	(void)parent;
+	fail_(ERR_UNEXPECTED_ELEMENT, "unexpected element ", name);
+}
+
+void Unmarshaller::onEnd_() {
+	Rec_& rec = stack_.back();
+	const ElementId parent = stack_.size() > 1 ? stack_[stack_.size() - 2].id : ELMID_document;
+	const char* text = "";
+	std::size_t n = 0;
+	if (rec.wantsText) {
+		text_.push_back('\0');
+		text = &text_[rec.textAt];
+		n = text_.size() - rec.textAt - 1;
+	}
+	(this->*rec.finish)(*rec.obj, parent, text, n);
+	text_.resize(rec.textAt);
+	stack_.pop_back();
+}
+
+void Unmarshaller::onChars_(const XML_Char* text, int len) {
+	if (stack_.empty()) return;
+	const Rec_& rec = stack_.back();
+	if (rec.wantsText) {
+		text_.insert(text_.end(), text, text + len);
+		return;
+	}
+	for (int i = 0; i < len; ++i) {
+		if (!isSpace_(text[i])) {
+			fail_(ERR_STRAY_TEXT, "unexpected text in ", rec.name);
+			return;
+		}
+	}
+}
+
+void Unmarshaller::reset_() {
+	if (parser_) {
 		XML_ParserFree(parser_);
 		parser_ = nullptr;
 	}
-	if (pending_) {
-		std::exception_ptr e = pending_;
-		pending_ = nullptr;
-		std::rethrow_exception(e);
-	}
-	if (status == XML_STATUS_ERROR)
-		throw std::runtime_error(std::string("XML parse error: ")
-			+ XML_ErrorString(errorCode));
+	stack_.clear();
+	text_.clear();
 }
 
-} /* namespace xml */
+/* keeps the first error of a document */
+void Unmarshaller::setError_(Error error, const char* what, const char* name) {
+	if (ERR_NONE != error_) return;
+	error_ = error;
+	const unsigned long line = parser_ ? static_cast<unsigned long>(XML_GetCurrentLineNumber(parser_)) : 0;
+	std::snprintf(what_, sizeof(what_), "line %lu: %s%s", line, what, name);
+}
+
+void Unmarshaller::fail_(Error error, const char* what, const char* name) {
+	setError_(error, what, name);
+	XML_StopParser(parser_, XML_FALSE);
+}
+
+void Unmarshaller::push_(ElementId id, const char* name, Finish_ finish, bool wantsText, std::unique_ptr<Element> obj) {
+	if (!obj) {
+		fail_(ERR_NO_MEMORY, "out of memory", "");
+		return;
+	}
+	stack_.push_back(Rec_{id, name, finish, std::move(obj), text_.size(), wantsText});
+}
+
+[@lua return S.unmarshalElements][@lua return S.types]Marshaller::Marshaller(const Factory* factory)
+	: buf_(allocator<char>(factoryOr_(factory))),
+	  open_(allocator<Open_>(factoryOr_(factory))), serial_(0), doc_(0),
+	  rooted_(false), error_(ERR_NONE) {}
+
+Marshaller::Document Marshaller::marshalBegin() {
+	unwind_(0);
+	error_ = ERR_NONE;
+	rooted_ = false;
+	doc_ = ++serial_;
+	append_(STR_W_SZ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+	return Document(this, At_{0, doc_});
+}
+
+std::string Marshaller::flush(bool isDocEnd) {
+	if (isDocEnd) {
+		unwind_(0);
+		doc_ = 0;
+	}
+	std::string out(buf_.begin(), buf_.end());
+	buf_.clear();
+	return out;
+}
+
+void Marshaller::append_(const char* s, std::size_t n) {
+	buf_.insert(buf_.end(), s, s + n);
+}
+
+/* Closes the elements open inside the scope `at`. False, with the sticky
+   ERR_NESTING, when that scope is closed or is a document that has its root. */
+bool Marshaller::closeTo_(At_ at) {
+	if (ERR_NONE != error_) return false;
+	const bool live = at.depth
+		? at.depth <= open_.size() && open_[at.depth - 1].serial == at.serial
+		: doc_ && at.serial == doc_ && !rooted_;
+	if (!live) {
+		error_ = ERR_NESTING;
+		return false;
+	}
+	unwind_(at.depth);
+	rooted_ = true;
+	return true;
+}
+
+void Marshaller::unwind_(std::size_t depth) {
+	while (open_.size() > depth) {
+		close_(open_.back().id);
+		open_.pop_back();
+	}
+}
+
+void Marshaller::close_(ElementId id) {
+	switch (id) {
+[@lua return S.closes]	default:
+		break;
+	}
+}
+
+Marshaller::At_ Marshaller::push_(ElementId id) {
+	open_.push_back(Open_{id, ++serial_});
+	return At_{static_cast<uint32_t>(open_.size()), serial_};
+}
+
+[@lua return S.opens][@lua return S.scopes]} /* namespace [@lua return cns] */

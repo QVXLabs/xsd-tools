@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Two global elements in one target namespace: either can be the document
+     root, so both must be namespace-qualified and declare the namespace. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:tns="urn:example:two"
+           targetNamespace="urn:example:two"
+           elementFormDefault="qualified">
+  <xs:element name="alpha">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="leaf" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:attribute name="id" type="xs:unsignedInt" use="required"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="beta">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="twig" type="xs:string"/>
+      </xs:sequence>
+      <xs:attribute name="size" type="xs:unsignedInt" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

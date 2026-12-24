@@ -181,6 +181,7 @@ else()
   add_executable(xsdb-test
     roundtrip_util.cpp
     generateTests.cpp
+    expatTargetsTests.cpp
     elementTests.cpp
     facetTests.cpp
     parserTests.cpp
@@ -195,6 +196,7 @@ target_compile_definitions(xsdb-test PRIVATE
   TEMPLATES_DIR="${TEMPLATES_DIR}"
   XSD_CORPUS_DIR="${CORPUS_DIR}"
   XSD_NEGATIVE_DIR="${NEGATIVE_DIR}"
+  XSD_EXPAT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/xsd-expat"
   QUICKSTART_DIR="${CMAKE_SOURCE_DIR}/examples/quickstart"
   XSDPARSE_DIR="${XSDPARSE_DIR}"
   C_COMPILER="${CMAKE_C_COMPILER}"
