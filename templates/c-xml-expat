@@ -15,10 +15,10 @@
 		dbgPrint(CNAMESPACE_HELP)
 		os.exit()
 	end
-][@lua --rename any non-c-safe names to c-safe names & sort dependencies so that they are matched correctly
+][@lua -- identifiers, the elements children first, and their ids
 	include 'c-xml-expat-sax/idents'
 	depOrderSansRoot = schema_types()
-	depOrder = table.merge(depOrderSansRoot, { schema_document() })
+	function isLeaf(node) return not schema_hasChildren(node) end
 	-- an element's name as expat reports it: "uri:local", bare outside a namespace
 	function elmExpatName(node)
 		return xmlns_expatName(node.namespace, node.name)
@@ -33,24 +33,15 @@
 	function elmType(node) return cns..'_'..node.ident end
 	function scopeType(node) return cns..'_marshal_'..node.ident end
 ][@lua -- find all unique types used in xsd
-	uniqueXSDTypes = schema_builtinsUsed()
-	-- map xsd types to unique c-types
-	uniqueCTypes = {}
-	table.map(uniqueXSDTypes, function(_, v)
-		local ctype = c_type_info[v]
-		uniqueCTypes[ctype] = ctype
-		if 'c_list' == ctype.type then
-			local baseType = ctype.baseType()
-			uniqueCTypes[baseType] = baseType
-		end
-	end)
+	uniqueCTypes = schema_targetTypes(c_type_info, 'c_list')
 	-- D2b: facet-narrowed scalar ctypes need their helpers emitted too.
 	table.map(depOrderSansRoot, function(_, node)
 		local function add(t)
 			local ct = c_narrowCType(t.type, t.facets)
-			if ct then uniqueCTypes[ct] = ct end
+			uniqueCTypes[ct] = ct
 		end
-		add(schema_text(node) or {})
+		local text = schema_text(node)
+		if text then add(text) end
 		table.map(schema_attrs(node), function(_, a) add(a) end)
 	end)
 	-- seperate list types from non-list types, ordered deterministically by C
@@ -70,7 +61,7 @@
 	uniqueLists = sortedCTypes(function(v) return 'c_list' == v.type end)
 	uniqueNonLists = sortedCTypes(function(v) return 'c_list' ~= v.type end)
 ][@lua -- create friendly root schema name
-	schemaName = __SCHEMA_NAME__:gsub("_xsd$", "")
+	schemaName = schema_baseName()
 	-- Emit a C string literal plus its exact byte length for a length-aware
 	-- append: `"<esc>", N`. Avoids a runtime strlen on compile-time literals.
 	function cLit(s)
@@ -156,7 +147,7 @@
 		table.sort(arr, function(a, b) return uHash(a) < uHash(b) end)
 		return arr
 	end
-	-- elements (dep order) re-sorted by element id for switch-case emission.
+	-- elements re-sorted by element id for switch-case emission.
 	depOrderByHash = {}
 	table.map(depOrderSansRoot, function(_, n)
 		depOrderByHash[#depOrderByHash + 1] = n
@@ -269,11 +260,7 @@ typedef struct [@lua return cns]_marshaller {
 
 [@lua --output marshalling callback structs
 	local outbuf = stringBuffer:new()
-	-- function for finding leaf nodes
-	local function isLeaf(node) return not next(schema_children(node)) end
-	local nonLeaf = table.filter(depOrder, function(_, v)
-		return not isLeaf(v) and v or nil
-	end)
+	local nonLeaf = schema_scopes()
 	-- the child types of `node` that are leaves, or those that are not
 	local function childTypes(node, leaf)
 		return table.filter(schema_children(node), function(_, edge)
@@ -316,7 +303,7 @@ typedef struct [@lua return cns]_marshaller {
 ][@lua
 	-- marshalEntry: the entry's declarator, shared with its definition
 	local root = schema_document()
-	marshalEntry = next(schema_children(root))
+	marshalEntry = schema_hasChildren(root)
 		and 'const '..scopeType(root)..'*' or 'void'
 	return marshalEntry..' '..cns..'_marshal('..cns..'_marshaller* pMarshaller);\n'
 ][@lua return cns]_buffer [@lua return cns]_marshal_flush([@lua return cns]_marshaller* pMarshaller, int isDocEnd);
@@ -552,7 +539,6 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 	-- per-edge function is what carries that context (a single per-node
 	-- function could only know one parent and would mis-nest the others).
 	local outbuf = stringBuffer:new()
-	local function isLeaf(node) return not next(schema_children(node)) end
 	local function retType(node)
 		return isLeaf(node) and 'void' or ('const '..scopeType(node)..'*')
 	end
@@ -612,9 +598,9 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 		buf:append('\tmrshllElmStack_push_(pMarshaller, &pMarshaller->mrshllElmStk_, elemRec);\n')
 		return buf:str()
 	end
-	-- collect every (parent, child) edge; depOrder includes the document,
-	-- whose children are the document elements
-	local nonLeaf = table.filter(depOrder, function(k,v) return not isLeaf(v) and v or nil end)
+	-- collect every (parent, child) edge; the document's children are the
+	-- document elements
+	local nonLeaf = schema_scopes()
 	local edges = {}
 	table.map(nonLeaf, function(_, parent)
 		table.map(schema_children(parent), function(_, edge)
@@ -671,7 +657,7 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 	cstr_init_(pMarshaller, &pMarshaller->mrshllBuf_);
 	mrshllElmStack_push_(pMarshaller, &pMarshaller->mrshllElmStk_, elemRec);
 	cstr_appendN_(pMarshaller, pOutStr, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", 38);
-[@lua if next(schema_children(schema_document())) then return "\treturn &"..cns.."_retFuncs_document;" end]
+[@lua if schema_hasChildren(schema_document()) then return "\treturn &"..cns.."_retFuncs_document;" end]
 }
 
 [@lua return cns]_buffer
@@ -795,15 +781,6 @@ prsElmRec_init_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marshall
 		body:append('\t\t\tConstructElement('..elmT..', pElm, pFactory);\n')
 		return body:str()
 	end
-	-- child -> accepting parents (a type reachable from several parents, e.g.
-	-- a recursive type, accepts under each); depOrder ends with the document
-	local childParents = {}
-	table.map(depOrder, function(_, parent)
-		table.map(schema_children(parent), function(_, edge)
-			childParents[edge.type] = childParents[edge.type] or {}
-			childParents[edge.type][elmId(parent)] = true
-		end)
-	end)
 	-- group element types by the hash of their expat name for the switch cases
 	local groups, order = {}, {}
 	table.map(depOrderSansRoot, function(_, child)
@@ -826,9 +803,9 @@ prsElmRec_init_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marshall
 		end)
 		out:append('\tcase '..label..':\n')
 		table.map(children, function(_, child)
-			local conds = {}
-			table.map(childParents[child] or {}, function(parentId)
-				conds[#conds+1] = 'parentId == '..parentId
+			-- accepted under each parent (a recursive type has several)
+			local conds = table.filter(schema_parents(child), function(_, parent)
+				return 'parentId == '..elmId(parent)
 			end)
 			table.sort(conds)
 			local cond = (#conds > 0) and table.concat(conds, ' || ') or '0'

@@ -4,7 +4,7 @@
 	include 'shared/facets'
 	return include 'includes/python-json/python_type_info'
 ][@lua -- create friendly root schema name
-	schemaName = __SCHEMA_NAME__:gsub("_xsd$", "")
+	schemaName = schema_baseName()
 ]import json
 import [@lua return schemaName]
 
@@ -66,9 +66,8 @@ import [@lua return schemaName]
 
 	-- Emit the Python literal for one element dict.
 	local outbuf = stringBuffer:new()
-	local onPath = {}
 	local function dpOutput(node)
-		local text, children = schema_text(node), schema_children(node)
+		local text = schema_text(node)
 		outbuf:append(table.concat({'{"name": "', node.name, '", "attrs": {'}))
 		local attrParts = table.filter(schema_attrs(node), function(_, attrib)
 			local v = pyjson_type_info[attrib.type].test.assign(attrib.facets)
@@ -83,16 +82,7 @@ import [@lua return schemaName]
 			outbuf:append(pyLiteral(text.type, v))
 		else
 			outbuf:append('[')
-			-- A recursive type is its own descendant; cap re-entry at twice
-			-- per active path so the synthesised document stays finite while
-			-- still exercising the self/mutual recursion edge.
-			table.map(children, function(_, edge)
-				local child = edge.type
-				if (onPath[child] or 0) >= 2 then return end
-				onPath[child] = (onPath[child] or 0) + 1
-				dpOutput(child)
-				onPath[child] = onPath[child] - 1
-			end)
+			schema_eachChildCapped(node, function(edge) dpOutput(edge.type) end)
 			outbuf:append(']')
 		end
 		outbuf:append('}')

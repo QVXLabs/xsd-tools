@@ -5,15 +5,10 @@
 	-- the synthetic document is the document scope
 	rootNode = schema_document()
 	rootNode.ident = 'document'
-	-- every element once, dependencies first
+	-- every element once, children first
 	elements = schema_types()
 
-	function sortedKeys(tbl)
-		local keys = {}
-		table.map(tbl, function(k) keys[#keys + 1] = k end)
-		table.sort(keys)
-		return keys
-	end
+	sortedKeys = schema_sortedKeys
 	-- child element types of an element, in wire-name order
 	function children(node)
 		return table.filter(schema_children(node), function(_, edge)
@@ -103,7 +98,7 @@
 	end)
 	table.sort(nodes, function(a, b) return a.ident < b.ident end)
 	table.map(nodes, function(_, node)
-		if next(schema_children(node)) then
+		if schema_hasChildren(node) then
 			node.scope = schema_sanitizeIdent(node.ident, taken)
 		end
 	end)

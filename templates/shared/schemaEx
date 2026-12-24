@@ -1,37 +1,49 @@
 [@lua -- Views over the raw schema tree (the global `schema`), which is never
-	-- modified. An element *type* is a record {name, namespace, qualified,
-	-- documentation, node}: one per distinct element structure, `namespace`
+	-- modified. An element *type* is a record {name, namespace, documentation,
+	-- node}: one per distinct element structure, `namespace`
 	-- being the one the element is in (nil for an unqualified local). A parent
 	-- reaches its children through *edges* {name, type, minOccurs, maxOccurs},
 	-- so cardinality belongs to the parent, not to the shared child type.
 	-- Targets may add their own fields to a record (ident, elmid, ...).
 
-	local function sortedKeys(tbl)
+	function schema_sortedKeys(tbl)
 		local keys = {}
 		for k in pairs(tbl or {}) do keys[#keys + 1] = k end
 		table.sort(keys)
 		return keys
 	end
+	local sortedKeys = schema_sortedKeys
+
+	-- content keys of a raw node, sorted and split once: the child element
+	-- names and the builtin text type
+	local splitOf = {}
+	local function contentOf(node)
+		local split = splitOf[node]
+		if not split then
+			split = { elements = {} }
+			for _, k in ipairs(sortedKeys(node.content)) do
+				if not node.content[k].builtin then
+					split.elements[#split.elements + 1] = k
+				else
+					split.text = split.text or k
+				end
+			end
+			splitOf[node] = split
+		end
+		return split
+	end
 
 	-- wire names of the child elements of a raw node, sorted
 	local function elementNames(node)
-		return table.filter(sortedKeys(node.content), function(_, k)
-			return not node.content[k].builtin and k or nil
-		end)
+		return contentOf(node).elements
 	end
 
 	-- builtin text type of a raw node as name, definition; nil without text.
 	-- A child element named `string` takes the mixed text's content key.
 	local function textOf(node)
-		for _, k in ipairs(sortedKeys(node.content)) do
-			if node.content[k].builtin then return k, node.content[k] end
-		end
+		local k = contentOf(node).text
+		if k then return k, node.content[k] end
 		if node.mixed then return 'string', {} end
-	end
-
-	-- name, definition of a raw attribute entry {[typeName] = definition}
-	local function attrDef(entry)
-		return next(entry)
 	end
 
 	-- order-independent form of a facets table
@@ -59,14 +71,17 @@
 	-- recursive reference contributes its name only; what it refers to is
 	-- settled by `freeRefs`.
 	local sigOf = {}
+	-- an optional value, so that absent and empty differ
+	local function opt(v)
+		return v and ('%q'):format(v) or '-'
+	end
 	local function signature(node, global)
 		if sigOf[node] then return sigOf[node] end
 		local attrs = table.filter(sortedKeys(node.attributes), function(_, an)
-			local tn, def = attrDef(node.attributes[an])
-			return ('%s=%s#%s!%s|%q|%q%s'):format(an, tn, facetSig(def.facets),
-				tostring(def.use), def.default or '', def.fixed or '',
-				def.qualified and '@'..(def.namespace or '') or '')
-				..(def.default and 'd' or '')..(def.fixed and 'f' or '')
+			local tn, def = next(node.attributes[an])
+			return ('%s=%s#%s!%s|%s|%s|%s'):format(an, tn, facetSig(def.facets),
+				tostring(def.use), opt(def.default), opt(def.fixed),
+				opt(def.qualified and def.namespace))
 		end)
 		local children = table.filter(elementNames(node), function(_, k)
 			local child = node.content[k]
@@ -105,10 +120,10 @@
 	-- The type records. Everything is resolved in one walk in wire-name
 	-- order on first use, so keys and order do not depend on the caller.
 	local document, types      -- document record; the others, children first
+	local scopes               -- the records with children, document last
 	local byIdentity = {}      -- structure -> record
 	local byKey = {}           -- registry key -> record
-	local keyOf, uidOf, scopeOf, childrenOf = {}, {}, {}, {}
-	local uidSeq = 0
+	local keyOf, scopeOf, childrenOf, parentsOf = {}, {}, {}, {}
 
 	local function newRecord(node, name, global, scope)
 		-- same-named distinct types take name, name1, name2, ...
@@ -120,12 +135,10 @@
 		local rec = {
 			name = name,
 			namespace = effectiveNS(node, global),
-			qualified = node.qualified,
 			documentation = node.documentation,
 			node = node,
 		}
-		uidSeq = uidSeq + 1
-		byKey[key], keyOf[rec], uidOf[rec] = rec, key, uidSeq
+		byKey[key], keyOf[rec], parentsOf[rec] = rec, key, {}
 		-- an element is in scope of itself: that is what recursion refers to
 		scopeOf[rec] = setmetatable({ [name] = rec }, { __index = scope })
 		return rec
@@ -137,11 +150,10 @@
 				or error('recursive reference to "'..node.typeref
 					..'" has no enclosing element of that name')
 		end
-		local id = { name, signature(node, global) }
-		table.map(freeRefs(node, name), function(_, ref)
-			id[#id + 1] = ref..'='..uidOf[scope[ref]]
+		local refs = table.filter(freeRefs(node, name), function(_, ref)
+			return ref..'='..keyOf[scope[ref]]
 		end)
-		id = table.concat(id, '\0')
+		local id = table.concat({ name, signature(node, global), unpack(refs) }, '\0')
 		byIdentity[id] = byIdentity[id] or newRecord(node, name, global, scope)
 		return byIdentity[id]
 	end
@@ -158,16 +170,20 @@
 			}
 		end)
 		table.map(childrenOf[rec], function(_, edge) link(edge.type) end)
-		types[#types + 1] = rec
+		-- after the walk below it, so parents and scopes are children first
+		table.map(childrenOf[rec], function(_, edge)
+			table.insert(parentsOf[edge.type], rec)
+		end)
+		if rec ~= document then types[#types + 1] = rec end
+		if #childrenOf[rec] > 0 then scopes[#scopes + 1] = rec end
 	end
 
 	local function resolve()
 		if document then return end
-		types = {}
+		types, scopes = {}, {}
 		document = newRecord({ content = schema, attributes = {} },
 			__SCHEMA_NAME__, false, {})
 		link(document)
-		types[#types] = nil
 	end
 
 	-- the synthetic document: its children are the global elements
@@ -184,8 +200,41 @@
 
 	-- child edges of a type, in wire-name order
 	function schema_children(rec)
-		resolve()
 		return childrenOf[rec]
+	end
+
+	function schema_hasChildren(rec)
+		return #childrenOf[rec] > 0
+	end
+
+	-- every type with children, the document included: children first
+	function schema_scopes()
+		resolve()
+		return scopes
+	end
+
+	-- the types (or document) a type is a child of, children first
+	function schema_parents(rec)
+		return parentsOf[rec]
+	end
+
+	-- fn(edge) for each child of `rec`, as a test driver walks a schema to
+	-- build a sample: the caller recurses from `fn`, and a type is entered at
+	-- most twice on the active path, so recursion is followed but finite.
+	local onPath = {}
+	function schema_eachChildCapped(rec, fn)
+		table.map(childrenOf[rec], function(_, edge)
+			local child = edge.type
+			if (onPath[child] or 0) >= 2 then return end
+			onPath[child] = (onPath[child] or 0) + 1
+			fn(edge)
+			onPath[child] = onPath[child] - 1
+		end)
+	end
+
+	-- schema file name without its `_xsd` suffix
+	function schema_baseName()
+		return (__SCHEMA_NAME__:gsub('_xsd$', ''))
 	end
 
 	-- whether a parent holds several of this child
@@ -200,7 +249,7 @@
 	function schema_attrs(rec)
 		attrsOf[rec] = attrsOf[rec] or table.filter(
 			sortedKeys(rec.node.attributes), function(_, name)
-				local typeName, def = attrDef(rec.node.attributes[name])
+				local typeName, def = next(rec.node.attributes[name])
 				return setmetatable({ name = name, type = typeName },
 					{ __index = def })
 			end)
@@ -211,28 +260,45 @@
 	-- definition (facets); nil for an element without text.
 	local textRec = {}
 	function schema_text(rec)
-		if textRec[rec] == nil then
+		if not textRec[rec] then
 			local typeName, def = textOf(rec.node)
 			textRec[rec] = typeName
-				and setmetatable({ type = typeName }, { __index = def })
-				or false
+				and setmetatable({ type = typeName }, { __index = def }) or nil
 		end
-		return textRec[rec] or nil
+		return textRec[rec]
 	end
 
 	-- set of the builtin type names the schema uses
 	function schema_builtinsUsed()
 		local used = {}
-		local function add(rec)
+		table.map(schema_types(), function(_, rec)
 			local text = schema_text(rec)
 			if text then used[text.type] = text.type end
 			table.map(schema_attrs(rec), function(_, a)
 				used[a.type] = a.type
 			end)
-		end
-		add(schema_document())
-		table.map(schema_types(), function(_, rec) add(rec) end)
+		end)
 		return used
+	end
+
+	-- Target types of the builtins in use, a list's item type included.
+	-- `typeInfo` maps an XSD type name to its target type; `listKind` is the
+	-- `.type` tag of a list. Returns them as a set, then the lists and the
+	-- others as arrays in XSD-name order (a set keyed by tables has no order).
+	function schema_targetTypes(typeInfo, listKind)
+		local set, lists, others = {}, {}, {}
+		local function add(t)
+			if set[t] then return end
+			set[t] = t
+			local into = listKind == t.type and lists or others
+			into[#into + 1] = t
+		end
+		table.map(sortedKeys(schema_builtinsUsed()), function(_, name)
+			local t = typeInfo[name]
+			add(t)
+			if listKind == t.type then add(t.baseType()) end
+		end)
+		return set, lists, others
 	end
 
 	-- Map any NCName to a valid identifier: every char outside [A-Za-z0-9_]
@@ -267,10 +333,12 @@
 			return set
 		end
 		local typeReserved = reserved(typeOnly)
+		local fieldKeywords = { __index = reserved() }
 		table.map(sortedKeys(byKey), function(_, key)
 			local rec = byKey[key]
 			rec.ident = schema_sanitizeIdent(key, typeReserved)
-			local fieldReserved = reserved()
+			-- per type, over the shared keywords
+			local fieldReserved = setmetatable({}, fieldKeywords)
 			table.map(schema_attrs(rec), function(_, a)
 				a.ident = schema_sanitizeIdent(a.name, fieldReserved)
 			end)

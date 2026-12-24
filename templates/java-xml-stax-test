@@ -19,7 +19,7 @@ public class RunTest {
 	-- re-entry at twice per active path with a per-type static counter so the
 	-- recursion edge is exercised while the synthesised tree stays finite.
 	table.map(elmTypes, function(_, node)
-		if next(schema_children(node)) then
+		if schema_hasChildren(node) then
 			outbuf:append("\tstatic int _"..node.ident.."_d = 0;\n")
 		end
 	end)
@@ -76,7 +76,7 @@ public class RunTest {
 		end
 		table.map(schema_children(node), function(_, edge)
 			local dep = edge.type
-			if next(schema_children(dep)) then
+			if schema_hasChildren(dep) then
 				-- recursion-capable child: guard with its re-entry counter
 				outbuf:append(table.concat({
 					"\t\tif (_", dep.ident, "_d < 2) {\n",

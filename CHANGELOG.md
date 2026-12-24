@@ -145,7 +145,10 @@ All notable changes to xsd-tools are documented here. The format is based on
 - **CLI/templates:** template lookup and `--list` require a regular file (a
   `./test` directory no longer shadows a template; subdirectories are not
   listed); `~/.xsdtools/templates` resolves; the `test`/`main` dumps no longer
-  crash on boolean fields or recursion.
+  crash on boolean fields or recursion; `c-json-jsonc` / `cpp-json-jsonc`
+  output no longer varies from run to run (the type helpers are emitted in
+  XSD-name order); the engine's `table.filter` is linear and no longer fails
+  past about 8000 results.
 
 ## [0.2.1] - 2026-06-30
 

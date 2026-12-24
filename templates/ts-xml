@@ -3,7 +3,7 @@
 	include 'shared/doc'
 	include 'shared/xmlns'
 	include 'includes/ts-xml/ts_type_info'
-][@lua --ts-safe names & dependency order (mirror java-xml-stax)
+][@lua --ts-safe names (mirror java-xml-stax)
 	if __CMD_ARGS__["-h"] then
 		dbgPrint("Optional arguments for ts-xml template (none)")
 		os.exit()

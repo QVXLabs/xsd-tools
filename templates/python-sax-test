@@ -6,14 +6,13 @@
 	return include 'python-xml/python_type_info'
 ][@lua -- names as the binding writes them, and a friendly root schema name
 	xml = xmlns_names(schema_types(), 'ns')
-	schemaName = __SCHEMA_NAME__:gsub("_xsd$", "")
+	schemaName = schema_baseName()
 ]import io
 import [@lua return schemaName]
 
 test = [
 [@lua --output each test xml file
 	local outbuf = stringBuffer:new()
-	local onPath = {}
 	-- The generated XML is embedded in a Python "..." literal AND is decoded by
 	-- the SAX parser, so a sample value crosses two escaping layers. Mirror the
 	-- binding's marshalling exactly: XML-escape (& < > for text, plus " for
@@ -44,16 +43,7 @@ test = [
 		if text then
 			outbuf:append(xmlText(py_type_info[text.type].test.assign(text.facets)))
 		end
-		-- A recursive type is its own descendant; cap re-entry at twice per
-		-- active path so the synthesised document stays finite while still
-		-- exercising the self/mutual recursion edge.
-		table.map(schema_children(node), function(_, edge)
-			local child = edge.type
-			if (onPath[child] or 0) >= 2 then return end
-			onPath[child] = (onPath[child] or 0) + 1
-			dpOutput(child)
-			onPath[child] = onPath[child] - 1
-		end)
+		schema_eachChildCapped(node, function(edge) dpOutput(edge.type) end)
 		outbuf:append(table.concat({'</', xml.elm(node), '>'}))
 	end
 	-- the document root declares every namespace, as the binding does

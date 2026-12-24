@@ -4,7 +4,7 @@
 	include 'shared/doc'
 	include 'shared/facets'
 	include 'includes/python-json/python_type_info'
-][@lua --assign python-safe idents (wire names stay verbatim) & sort deps
+][@lua --assign python-safe idents (wire names stay verbatim)
 	pythonKeywords = {}
 	for _, k in ipairs({'False','None','True','and','as','assert','async',
 		'await','break','class','continue','def','del','elif','else',

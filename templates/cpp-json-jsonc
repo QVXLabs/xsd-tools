@@ -6,31 +6,16 @@
 	include 'shared/jsonc'
 	return include 'includes/cpp-json-jsonc/cpp_type_info'
 ][@lua --assign c++-safe names & collect the types in use
-	jsonc_setup(cpp_keywords, cpp_type_info, 'cpp_list')
+	jsonc_setup(cpp_keywords, cpp_type_info, 'cpp_list', {
+		call = 'unmarshalElm_%s_(marshaller, %s, factory, %s);\n',
+		loop = { 'size_t n = json_object_array_length(pField);',
+			'for (size_t ndx = 0; ndx < n; ++ndx)' },
+	})
 	-- `retFuncs.marshal_x = marshal_x_;` lines for the children of a type
 	function marshalInits(node)
 		return table.concat(table.filter(schema_children(node), function(_, edge)
 			return 'retFuncs.marshal_'..edge.type.ident..' = '..jsonc_marshalFn(edge)..';'
 		end), '\n\t')
-	end
-	-- statements delivering the child of `edge` found in json object `pJson`
-	function unmarshalChild(edge, pJson, parentId, indent)
-		local call = 'unmarshalElm_'..edge.type.ident..'_(marshaller, %s, factory, '..parentId..');\n'
-		local lines = {'if (json_object_object_get_ex('..pJson..', "'..edge.name..'", &pField)) {\n'}
-		if schema_isArray(edge) then
-			-- a repeated child arrives as an array; a lone object is tolerated
-			lines[#lines + 1] = '\tif (json_object_is_type(pField, json_type_array)) {\n'
-			lines[#lines + 1] = '\t\tsize_t n = json_object_array_length(pField);\n'
-			lines[#lines + 1] = '\t\tfor (size_t ndx = 0; ndx < n; ++ndx)\n'
-			lines[#lines + 1] = '\t\t\t'..call:format('json_object_array_get_idx(pField, ndx)')
-			lines[#lines + 1] = '\t} else {\n'
-			lines[#lines + 1] = '\t\t'..call:format('pField')
-			lines[#lines + 1] = '\t}\n'
-		else
-			lines[#lines + 1] = '\t'..call:format('pField')
-		end
-		lines[#lines + 1] = '}\n'
-		return indent..table.concat(lines, indent)
 	end
 ]/* command to split output: csplit - '/\/\* FILE: /' {*} */
 /* FILE: json_common.h */
@@ -101,11 +86,10 @@ typedef std::string json_buffer;
 		-- emit the element/type annotation (#4) above its class
 		outbuf:append(docComment(node.documentation, 'c', ''))
 		outbuf:append('class json_'..node.ident..' {\npublic:\n')
-		-- eid_ seeds children's parentId; kept for nodes with dependents and as
+		-- eid_ seeds children's parentId; kept for nodes with children and as
 		-- a filler for otherwise-empty leaves to avoid degenerate cases.
 		local attrs, text = schema_attrs(node), schema_text(node)
-		local hasMembers = next(attrs) or text
-		if hasChildren(node) or not hasMembers then
+		if jsonc_hasEid(node) then
 			outbuf:append('\tuint32_t\teid_ = 0;\n')
 		end
 		table.map(attrs, function(_, xsdType)
@@ -158,10 +142,7 @@ public:
 
 [@lua --output marshalling callback structs
 	local outbuf = stringBuffer:new()
-	local nonLeaf = table.filter(elmTypes, function(_, v)
-		return hasChildren(v) and v or nil
-	end)
-	if hasChildren(docType) then nonLeaf[#nonLeaf + 1] = docType end
+	local nonLeaf = schema_scopes()
 	-- forward-declare every callback struct so a member may name any other -- or
 	-- its own -- struct before it is defined; this is what lets a recursive
 	-- type's struct hold a marshaller returning that same struct.
@@ -178,7 +159,7 @@ public:
 			local dep = edge.type
 			outbuf:append(string.format(
 				'\tstd::function<%s(json_marshaller* pMarshaller, const json_%s* pObj, json_object* pParent)> marshal_%s;\n',
-				hasChildren(dep) and 'json_marshal_'..dep.ident or 'void',
+				schema_hasChildren(dep) and 'json_marshal_'..dep.ident or 'void',
 				dep.ident, dep.ident))
 		end)
 		-- (callbacks take json_marshaller* to match the explicit-address call
@@ -187,7 +168,7 @@ public:
 	end)
 	return outbuf:str()
 ][@lua
-	if hasChildren(docType) then
+	if schema_hasChildren(docType) then
 		return 'json_marshal_'..rootIdent..' json_marshal(json_marshaller& marshaller);\n'
 	else
 		return 'void json_marshal(json_marshaller& marshaller);\n'
@@ -213,9 +194,9 @@ void json_unmarshal_ex(json_marshaller& marshaller, const json_buffer& buf, bool
 ]
 namespace {
 
-[@lua -- gtlssIdCnt seeds eid_, used only when some node has dependents
+[@lua -- gtlssIdCnt seeds eid_, used only when some node has children
 	local hasParent = table.find(elmTypes, function(_, node)
-		return hasChildren(node)
+		return schema_hasChildren(node)
 	end)
 	return hasParent and 'uint32_t gtlssIdCnt = 1;\n' or ''
 ]
@@ -301,7 +282,7 @@ void attach_(json_object* pParent, const char* pKey, json_object* pElm, bool isA
 	-- forward-declare every marshal function: a node's retFuncs wires its
 	-- children's functions, and a cyclic edge references one defined later.
 	local function fncHdr(node, form)
-		local retType = hasChildren(node) and 'json_marshal_'..node.ident or 'void'
+		local retType = schema_hasChildren(node) and 'json_marshal_'..node.ident or 'void'
 		return retType..' marshal_'..node.ident..form..'(json_marshaller* pMarshaller, const json_'..node.ident..'* pObj, json_object* pParent)'
 	end
 	jsonc_eachMarshalFn(function(node, form)
@@ -314,7 +295,7 @@ void attach_(json_object* pParent, const char* pKey, json_object* pElm, bool isA
 		-- attach pElm under the parent (root if none), keyed by the verbatim wire
 		-- name; array-valued when repeated.
 		outbuf:append('\tattach_(pParent ? pParent : pMarshaller->pRoot_.get(), "'..node.name..'", pElm, '..(isArray and 'true' or 'false')..');\n')
-		if hasChildren(node) then
+		if schema_hasChildren(node) then
 			outbuf:append('\tjson_marshal_'..node.ident..' retFuncs;\n')
 			outbuf:append('\tretFuncs.pSelf = pElm;\n')
 			outbuf:append('\t'..marshalInits(node)..'\n')
@@ -327,7 +308,7 @@ void attach_(json_object* pParent, const char* pKey, json_object* pElm, bool isA
 } /* namespace */
 
 [@lua -- output json_marshal()
-	if hasChildren(docType) then
+	if schema_hasChildren(docType) then
 		return table.concat({
 			'json_marshal_', rootIdent, ' json_marshal(json_marshaller& marshaller) {\n',
 			'\tmarshaller.pRoot_.reset(json_object_new_object());\n',
@@ -484,7 +465,7 @@ namespace {
 		outbuf:append('\tjson_'..node.ident..'* pObj = pObjOwner.get();\n')
 		-- eid_ seeds children's parentId; assigned here since the factory body
 		-- is consumer-overridable.
-		if hasChildren(node) then
+		if schema_hasChildren(node) then
 			outbuf:append('\tpObj->eid_ = gtlssIdCnt++;\n')
 		end
 		local objName = 'pObj->'
@@ -515,7 +496,7 @@ namespace {
 		end
 		-- recurse into child elements
 		table.map(schema_children(node), function(_, edge)
-			outbuf:append(unmarshalChild(edge, 'pJson', 'pObj->eid_', '\t'))
+			outbuf:append(jsonc_unmarshalChild(edge, 'pJson', 'pObj->eid_', '\t'))
 		end)
 		-- validate (D2) gates only the notify; the object is freed by pObjOwner
 		-- on scope exit regardless.
@@ -539,7 +520,7 @@ void json_unmarshal_ex(json_marshaller& marshaller, const json_buffer& buf, bool
 [@lua -- dispatch root-level elements
 	local outbuf = stringBuffer:new()
 	table.map(schema_children(docType), function(_, edge)
-		outbuf:append(unmarshalChild(edge, 'root.get()', '0', '\t\t'))
+		outbuf:append(jsonc_unmarshalChild(edge, 'root.get()', '0', '\t\t'))
 	end)
 	return outbuf:str()
 ]	}

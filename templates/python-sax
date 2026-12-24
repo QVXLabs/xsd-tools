@@ -5,7 +5,7 @@
 	include 'shared/facets'
 	include 'shared/xmlns'
 	include 'python-xml/python_type_info'
-][@lua --assign python-safe idents (wire names stay verbatim) & sort deps
+][@lua --assign python-safe idents (wire names stay verbatim)
 	-- keywords that would be SyntaxErrors as class/method/member names
 	pythonKeywords = {}
 	for _, k in ipairs({'False','None','True','and','as','assert','async',

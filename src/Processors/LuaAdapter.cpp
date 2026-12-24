@@ -246,15 +246,17 @@ LuaType::Namespace(const std::string& rNamespace) {
 	lua_setfield(pLuaState, -2, NAMESPACE_TAG);
 }
 
+/* set a `true` flag on the type table at stack top */
+static void setFlag_(lua_State * pLuaState, const char * pTag) {
+	lua_pushboolean(pLuaState, 1);
+	lua_setfield(pLuaState, -2, pTag);
+}
+
 void
 LuaType::Qualified(bool qualified) {
 	/* only emit when qualified; unqualified is the default */
-	if (!qualified)
-		return;
-	lua_State * pLuaState = getLuaState_();
-	/* type table is at stack top */
-	lua_pushboolean(pLuaState, 1);
-	lua_setfield(pLuaState, -2, QUALIFIED_TAG);
+	if (qualified)
+		setFlag_(getLuaState_(), QUALIFIED_TAG);
 }
 
 void
@@ -282,12 +284,6 @@ LuaType::TypeRef(const std::string& rElemName) {
 	lua_State * pLuaState = getLuaState_();
 	lua_pushstring(pLuaState, rElemName.c_str());
 	lua_setfield(pLuaState, -2, TYPEREF_TAG);
-}
-
-/* set a `true` flag on the type table at stack top */
-static void setFlag_(lua_State * pLuaState, const char * pTag) {
-	lua_pushboolean(pLuaState, 1);
-	lua_setfield(pLuaState, -2, pTag);
 }
 
 void
@@ -396,8 +392,7 @@ LuaAttribute::Qualified(bool qualified) {
 	   sub-table (same placement as Facets) */
 	lua_getfield(pLuaState, -1, name_.c_str());
 	lua_getfield(pLuaState, -1, typeName_.c_str());
-	lua_pushboolean(pLuaState, 1);
-	lua_setfield(pLuaState, -2, QUALIFIED_TAG);
+	setFlag_(pLuaState, QUALIFIED_TAG);
 	lua_pop(pLuaState, 2);
 }
 

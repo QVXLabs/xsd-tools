@@ -22,10 +22,7 @@
 	end)
 	table.map(elmTypes, function(ID, node)
 		local attrs, text = schema_attrs(node), schema_text(node)
-		-- eid_ is emitted only for nodes with children or empty leaves
-		local hasMembers = next(attrs) or text
-		valTbl = (hasChildren(node) or not hasMembers)
-			and {'.eid_ = '..tostring(ID)} or {}
+		valTbl = jsonc_hasEid(node) and {'.eid_ = '..tostring(ID)} or {}
 		local prcssType = function(_, xsdType)
 			local c_type = c_narrowCType(xsdType.type, xsdType.facets)
 			-- attributes address their .ident member; content uses "Content"
@@ -130,43 +127,11 @@ int main(void) {
 	};
 	/* test marshalling */
 [@lua --output marshalling start + statements
-	local outbuf = stringBuffer:new()
-	local rootHasDeps = hasChildren(docType)
 	-- the entry returns the document's callback struct (by value)
-	if rootHasDeps then
-		outbuf:append('\tjson_marshal_'..rootIdent
-			..' ret0 = json_marshal(&mrshllr);\n')
-	else
-		outbuf:append('\tjson_marshal(&mrshllr);\n')
-	end
-	-- Drive the fluent marshaller depth-first. A recursive type is its own
-	-- ancestor; cap re-entry at twice per active path so the self/mutual
-	-- recursion edge is exercised while the synthesised document stays finite.
-	local seqId = 0
-	local onPath = {}
-	local function marshalChildren(parentVar, node)
-		table.map(schema_children(node), function(_, edge)
-			local child = edge.type
-			if hasChildren(child) then
-				if (onPath[child.ident] or 0) >= 2 then return end
-				onPath[child.ident] = (onPath[child.ident] or 0) + 1
-				seqId = seqId + 1
-				local v = 'ret'..seqId
-				outbuf:append('\tjson_marshal_'..child.ident..' '..v..' = '
-					..parentVar..'.marshal_'..child.ident
-					..'(&mrshllr, &'..child.ident..'Tst, '..parentVar..'.pSelf);\n')
-				marshalChildren(v, child)
-				onPath[child.ident] = onPath[child.ident] - 1
-			else
-				outbuf:append('\t'..parentVar..'.marshal_'..child.ident
-					..'(&mrshllr, &'..child.ident..'Tst, '..parentVar..'.pSelf);\n')
-			end
-		end)
-	end
-	if rootHasDeps then
-		marshalChildren('ret0', docType)
-	end
-	return outbuf:str()
+	local entry = schema_hasChildren(docType)
+		and '\tjson_marshal_'..rootIdent..' ret0 = json_marshal(&mrshllr);\n'
+		or '\tjson_marshal(&mrshllr);\n'
+	return entry..jsonc_testMarshalCalls()
 ]	output = json_marshal_flush(&mrshllr, 1);
 	/* test unmarshalling through the default factory table */
 	json_unmarshal_ex(&mrshllr, &output, 1, json_[@lua return schemaName]_default_factories());

@@ -19,8 +19,7 @@
 		local attrs, text = schema_attrs(node), schema_text(node)
 		outbuf:append('static json_'..node.ident..' make_'..node.ident..'Tst() {\n')
 		outbuf:append('\tjson_'..node.ident..' o;\n')
-		local hasMembers = next(attrs) or text
-		if hasChildren(node) or not hasMembers then
+		if jsonc_hasEid(node) then
 			outbuf:append('\to.eid_ = '..tostring(ID)..';\n')
 		end
 		local prcssType = function(_, xsdType)
@@ -105,43 +104,11 @@ int main() {
 
 	/* test marshalling */
 [@lua --output marshalling start + statements
-	local outbuf = stringBuffer:new()
-	local rootHasDeps = hasChildren(docType)
 	-- the entry returns the document's callback struct (by value)
-	if rootHasDeps then
-		outbuf:append('\tjson_marshal_'..rootIdent
-			..' ret0 = json_marshal(mrshllr);\n')
-	else
-		outbuf:append('\tjson_marshal(mrshllr);\n')
-	end
-	-- Drive the fluent marshaller depth-first. A recursive type is its own
-	-- ancestor; cap re-entry at twice per active path so the self/mutual
-	-- recursion edge is exercised while the synthesised document stays finite.
-	local seqId = 0
-	local onPath = {}
-	local function marshalChildren(parentVar, node)
-		table.map(schema_children(node), function(_, edge)
-			local child = edge.type
-			if hasChildren(child) then
-				if (onPath[child.ident] or 0) >= 2 then return end
-				onPath[child.ident] = (onPath[child.ident] or 0) + 1
-				seqId = seqId + 1
-				local v = 'ret'..seqId
-				outbuf:append('\tjson_marshal_'..child.ident..' '..v..' = '
-					..parentVar..'.marshal_'..child.ident
-					..'(&mrshllr, &'..child.ident..'Tst, '..parentVar..'.pSelf);\n')
-				marshalChildren(v, child)
-				onPath[child.ident] = onPath[child.ident] - 1
-			else
-				outbuf:append('\t'..parentVar..'.marshal_'..child.ident
-					..'(&mrshllr, &'..child.ident..'Tst, '..parentVar..'.pSelf);\n')
-			end
-		end)
-	end
-	if rootHasDeps then
-		marshalChildren('ret0', docType)
-	end
-	return outbuf:str()
+	local entry = schema_hasChildren(docType)
+		and '\tjson_marshal_'..rootIdent..' ret0 = json_marshal(mrshllr);\n'
+		or '\tjson_marshal(mrshllr);\n'
+	return entry..jsonc_testMarshalCalls()
 ]	json_buffer output = json_marshal_flush(mrshllr, true);
 
 	/* test unmarshalling through the default factory */

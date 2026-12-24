@@ -1,6 +1,5 @@
-[@lua -- Attribute optionality shared by the expat targets (raw or normalized
-	-- model): a required, defaulted or fixed attribute always has a value; any
-	-- other attribute can be absent.
+[@lua -- Attribute optionality shared by the expat targets: a required,
+	-- defaulted or fixed attribute always has a value; any other can be absent.
 	function attrHasValue(a)
 		return a.use == 'required' or a.default ~= nil or a.fixed ~= nil
 	end

@@ -322,6 +322,21 @@ public class Document {
 		end)
 		return out:str()
 	end
+	-- D2b: the narrowed boxed type of a numeric attribute or text `v`, or nil
+	local function narrowed(v)
+		return javaNumType(java_type_info[v.type], v.facets)
+	end
+	-- the effective Java type of its field and accessors
+	local function javaTypeOf(v)
+		local nw = narrowed(v)
+		return nw and nw.box or java_type_info[v.type].jtype
+	end
+	-- `code` with its parse call retargeted to the narrowed type
+	local function parseNarrowed(code, v)
+		local nw = narrowed(v)
+		return nw and code:gsub("Integer%.parseInt", nw.parse)
+			:gsub("Long%.parseLong", nw.parse) or code
+	end
 	table.map(elmTypes, function(_, node)
 		local attrs, text = schema_attrs(node), schema_text(node)
 		local children = schema_children(node)
@@ -329,12 +344,7 @@ public class Document {
 		local hasAttrs   = next(attrs) ~= nil
 		local contentInfo = hasContent and java_type_info[text.type] or nil
 		local jn = node.ident
-		-- D2b: narrowed boxed type for numeric content, or nil
-		local contentNarrow = hasContent
-			and javaNumType(contentInfo, text.facets) or nil
-		-- effective Java type for the content field/accessors
-		local contentJType = contentNarrow and contentNarrow.box
-			or (contentInfo and contentInfo.jtype)
+		local contentJType = hasContent and javaTypeOf(text)
 
 		outbuf:append(table.concat({
 			"\n/* FILE: ", jn, ".java */\n",
@@ -351,8 +361,7 @@ public class Document {
 		table.map(attrs, function(_, attribute)
 			-- #4: emit the attribute annotation above its field
 			outbuf:append(docComment(attribute.documentation, 'c', '\t'))
-			local nw = javaNumType(java_type_info[attribute.type],
-				attribute.facets)
+			local nw = narrowed(attribute)
 			if nw then
 				outbuf:append(table.concat({
 					"\tprivate ", nw.box, " _", attribute.ident, ";\n",
@@ -414,12 +423,8 @@ public class Document {
 				"\t@Override protected void readAttribute(String ns, ",
 				"String an, String av) {\n",
 				nameSwitch('an', attrs, xmlns_attrNS, function(attribute)
-					local info = java_type_info[attribute.type]
-					local assign = info.unmarshal.attribute(attribute.ident)
-					-- D2b: retarget the parse call to the narrowed boxed type
-					local nw = javaNumType(info, attribute.facets)
-					return nw and assign:gsub("Integer%.parseInt", nw.parse)
-						:gsub("Long%.parseLong", nw.parse) or assign
+					return parseNarrowed(java_type_info[attribute.type]
+						.unmarshal.attribute(attribute.ident), attribute)
 				end, '\t\t'),
 				"\t}\n\n",
 			}))
@@ -436,13 +441,7 @@ public class Document {
 		end
 
 		if hasContent then
-			local readBody = contentInfo.unmarshal.content()
-			-- D2b: retarget the parse call to the narrowed boxed type
-			if contentNarrow then
-				readBody = readBody
-					:gsub("Integer%.parseInt", contentNarrow.parse)
-					:gsub("Long%.parseLong", contentNarrow.parse)
-			end
+			local readBody = parseNarrowed(contentInfo.unmarshal.content(), text)
 			outbuf:append(table.concat({
 				"\t@Override protected void marshalContent(XMLStreamWriter w)",
 				" throws XMLStreamException {\n",
@@ -457,9 +456,7 @@ public class Document {
 
 		-- getters/setters for attributes
 		table.map(attrs, function(_, attribute)
-			local nw = javaNumType(java_type_info[attribute.type],
-				attribute.facets)
-			local jt = nw and nw.box or java_type_info[attribute.type].jtype
+			local jt = javaTypeOf(attribute)
 			outbuf:append(table.concat({
 				"\tpublic ", jt, " ", attribute.ident, "() { return _",
 				attribute.ident, "; }\n",
@@ -495,9 +492,8 @@ public class Document {
 		end
 		table.map(attrs, function(_, attr)
 			if attr.facets then
-				local nw = javaNumType(java_type_info[attr.type], attr.facets)
-				local jt = nw and nw.box or java_type_info[attr.type].jtype
-				emitChecks(jt, "_" .. attr.ident, attr.ident, attr.facets)
+				emitChecks(javaTypeOf(attr), "_" .. attr.ident, attr.ident,
+					attr.facets)
 			end
 		end)
 		if #checks:str() > 0 then
