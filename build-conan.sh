@@ -43,6 +43,13 @@ xsd-tools conan + cmake build script
 EOF
 }
 
+# Conan's generated env scripts read unset variables (PS1), so nounset is off.
+function source_env() {
+    set +u
+    source "$1"
+    set -u
+}
+
 # Run conan install for one build_type, then configure+build that config.
 function build_config() {
     local config="$1" host_profile="$2"
@@ -58,11 +65,11 @@ function build_config() {
         --build=missing \
         -if "${BUILD_DIR}"
     # The virtualenv puts the Lua 5.1 luac (and tool bins) on PATH.
-    source "${BUILD_DIR}/activate.sh"
+    source_env "${BUILD_DIR}/activate.sh"
     cmake -S . -B "${BUILD_DIR}" -G "Ninja Multi-Config"
     cmake --build "${BUILD_DIR}" --config "${config}" -j "$(num_cpus)"
     ctest --test-dir "${BUILD_DIR}" -C "${config}" --output-on-failure || true
-    source "${BUILD_DIR}/deactivate.sh"
+    source_env "${BUILD_DIR}/deactivate.sh"
 }
 
 if [[ $# -eq 0 ]]; then
