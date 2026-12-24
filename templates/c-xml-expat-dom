@@ -80,22 +80,13 @@ ctypes = types:new({
 })
 
 -- A type owns a wire element (its own start/end tag) iff it is a complexType
--- binding. isSimpleType() alone misfires on an empty complex element (e.g. a
--- root whose sole child is an unsatisfied abstract ref): empty content makes it
--- look simple, yet it still needs start/end dispatch to round-trip.
+-- binding.
 function isElementType(ctype)
    return getmetatable(ctype) == complexType
 end
 
--- verifies if a type's content is a simple type of mixed type; an empty
--- complex child (e.g. a recursion stub) looks simple but is its own element
-function getSimpleTypeContent(typedef)
-   return table.find(typedef.content, 
-                     function(elmName, elmTypedef)
-                        return isSimpleType(elmTypedef)
-                           and not isElementType(ctypes:getType(elmTypedef))
-                     end)
-end
+-- nesting levels a recursive schema may add to its own depth
+maxRecursionDepth = 64
 
 function maxElementDepth(XSDDoc)
    local maxDepth = 1
@@ -115,10 +106,13 @@ function maxElementDepth(XSDDoc)
    end
    local rootElement = { content=XSDDoc, attributes={} }
    parseElement(rootElement, 1)
-   return maxDepth
+   return maxDepth + (next(typerefTarget) and maxRecursionDepth or 0)
 end
 
-function topologicalSort(XSDDoc, processor)
+-- processor(name, type, parentName, parentType) once per type, dependencies
+-- first. `onRecursion` gets the same for each recursive reference, whose type
+-- is the enclosing element and so is not visited again.
+function topologicalSort(XSDDoc, processor, onRecursion)
    local visitTable = {}
    local outStrm = stringBuffer:new()
    local function parseElement(name, ctype, parentName, parentCtype)
@@ -126,7 +120,7 @@ function topologicalSort(XSDDoc, processor)
          return
       else
          visitTable[ctype:typeName()] = true
-         if 'list' == ctype:instanceOf() then
+         if getmetatable(ctype) == list then
             parseElement(ctype:listType()._typedef.struct, ctype:listType(), name, ctype)
          end
          for atrName, atrTypename, atrTypedef in attrIterator(ctype._typedef.attributes) do
@@ -135,7 +129,13 @@ function topologicalSort(XSDDoc, processor)
          end
          table.map(ctype._typedef.content, 
                    function(k, v)
-                      parseElement(k, ctypes:getType(v), name, ctype)
+                      if v.typeref then
+                         if onRecursion then
+                            onRecursion(k, ctypes:getType(v), name, ctype)
+                         end
+                      else
+                         parseElement(k, ctypes:getType(v), name, ctype)
+                      end
                    end)
          outStrm:append(processor(name, ctype, parentName, parentCtype))
       end
@@ -281,29 +281,26 @@ function outputXmlStartElement(XSDDoc)
    str:append("  unsigned         elmName = sdbmHash_(pElmName);\n")
    str:append("  unsigned         parent  = ((pTop) ? pTop->type_ : 0);\n")
    local collisions = collidingElementNames(XSDDoc)
-   str:append(
-      topologicalSort(
-     XSDDoc,
-     function(name, ctype, parentName, parentCType)
-        if not isElementType(ctype) then return end
-        local parentEnum = parentName and parentCType:typeEnum() or "0"
-        str:append(
-           ("  %sif (%s == parent && %s) {\n"):format(
-          ifCnt == 0 and "" or "} else ",
-          parentEnum,
-          elementNameTest(name, ctype._typedef, collisions))
-        )
-        if parentCType and isMixedType(parentCType._typedef) then
-           str:append("    PushMixedContent(pCtx);\n")
-        end
-        str:append(
-           ("    PushElement(pCtx, %s, %s, ppAttribs);\n"):format(
-          ctype:typeName(), ctype:typeEnum())
-        )
-        ifCnt = ifCnt + 1
-     end
+   -- one branch per parent/child pair, a recursive one included
+   local function dispatch(name, ctype, parentName, parentCType)
+      if not isElementType(ctype) then return end
+      local parentEnum = parentName and parentCType:typeEnum() or "0"
+      str:append(
+         ("  %sif (%s == parent && %s) {\n"):format(
+            ifCnt == 0 and "" or "} else ",
+            parentEnum,
+            elementNameTest(name, ctype._typedef, collisions))
       )
-   )
+      if parentCType and isMixedType(parentCType._typedef) then
+         str:append("    PushMixedContent(pCtx);\n")
+      end
+      str:append(
+         ("    PushElement(pCtx, %s, %s, ppAttribs);\n"):format(
+            ctype:typeName(), ctype:typeEnum())
+      )
+      ifCnt = ifCnt + 1
+   end
+   str:append(topologicalSort(XSDDoc, dispatch, dispatch))
    -- strict: a name, namespace or scope the schema does not have is an error
    local reject = cns.."_reject_(\"unexpected element\", pElmName);\n"
    if 0 < ifCnt then
@@ -810,7 +807,12 @@ tokenizer_destroy_([@lua return cns]_tokenizer_t_ * const pTknzr, const [@lua re
 /* ------------ */
 static void
 context_pushElement_([@lua return cns]_context_t_ * pCtx, [@lua return cns]_typelist element) {
-  const unsigned ndx = pCtx->depth_++;
+[@lua -- only a recursive schema can nest deeper than the stack
+   if next(typerefTarget) then
+      return "  if (sizeof(pCtx->stack_) / sizeof(pCtx->stack_[0]) == pCtx->depth_)\n"
+         .."    "..cns.."_reject_(\"element nested too deep\", \"recursion limit\");\n"
+   end
+]  const unsigned ndx = pCtx->depth_++;
   pCtx->stack_[ndx].element_ = element;
   pCtx->stack_[ndx].cntntLst_ = list_(sizeof([@lua return cns]_typelist), pCtx->pFactory_);
   pCtx->stack_[ndx].pContent_ = NULL;

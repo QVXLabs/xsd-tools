@@ -80,20 +80,26 @@ function structNamePass(schema)
         return structName, typedef
       end
    end
-   local function _traverse(element)
+   -- `scope`: the enclosing elements by name, nearest first
+   local function _traverse(element, scope)
       for _, atrTypename, atrTypedef in attrIterator(element.attributes) do
          atrTypedef.struct = atrTypename
       end
       for name, typedef in pairs(element.content) do
-         -- handle elements being defined multiple times
-         local structName, structTypeDef = _getType(name, typedef)
-         -- modify schema
-         typedef.struct = structName
-         _traverse(typedef)
+         if typedef.typeref then
+            typerefTarget[typedef] = scope[typedef.typeref]
+            typedef.struct = scope[typedef.typeref].struct
+         else
+            -- handle elements being defined multiple times
+            local structName, structTypeDef = _getType(name, typedef)
+            -- modify schema
+            typedef.struct = structName
+            _traverse(typedef, setmetatable({ [name] = typedef }, { __index = scope }))
+         end
       end
       return element
    end
-   return _traverse({ attributes = {}, content = schema }).content
+   return _traverse({ attributes = {}, content = schema }, {}).content
 end
 
 --dbgPrint(printPass(structNamePass(schema)))

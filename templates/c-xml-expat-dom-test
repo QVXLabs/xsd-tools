@@ -106,14 +106,7 @@ function complexType:test(XSDName, isRoot)
    table.map(self._typedef.content, function(elementName, typedef)
       local ctype = self:_getType(typedef)
       if getmetatable(ctype) == complexType then
-         -- A cyclic reentry is modelled as an empty-content stub (no children,
-         -- no attributes). The marshaller can't round-trip a childless nested
-         -- element, so omit it; the recursion edge is still exercised one level
-         -- up, and the synthesised document stays schema-faithful and finite.
-         if next(ctype._typedef.content)
-               or next(ctype._typedef.attributes) then
-            out:append(ctype:test(elementName))
-         end
+         out:append(ctype:test(elementName))
       else
          out:append(ctype:test(typedef.facets))
       end

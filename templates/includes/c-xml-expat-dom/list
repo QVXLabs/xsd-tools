@@ -9,11 +9,11 @@ function list:new(typeFactory, typedef)
    local lstTypename = typedef.struct:match("list%((.+)%)")
    local retObj = baseType:new(typeFactory, typedef)   
    setmetatable(retObj, list)
-   retObj._listType = retObj:_getType({struct=lstTypename, attributes={}, content={}})
+   retObj._listType = retObj:_getType({struct=lstTypename, builtin=true, attributes={}, content={}})
    return retObj
 end
 
-function baseType:instanceOf()
+function list:instanceOf()
    return "list"
 end
 

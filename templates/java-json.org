@@ -22,7 +22,7 @@
      for tag, classTbl in pairs(node.fields) do
         local _, td = next(classTbl)
         if type(td) == 'table' and td.typeref then
-           local base = td.typeref:gsub('[^%w]', '_'):gsub('^%l', string.upper)
+           local base = javaClassName(td.typeref)
            local cls = (td.maxOccurs ~= 1) and ('list('..base..')') or base
            moves[#moves + 1] = { old = tag, tag = td.typeref, cls = cls, td = td }
         else
