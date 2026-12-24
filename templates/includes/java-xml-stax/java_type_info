@@ -129,4 +129,18 @@
 	-- unknown/complex types fall back to string text handling
 	setmetatable(java_type_info,
 		{ __index = function() return javatype_string end })
+	-- Smallest signed Java boxed type whose range contains the facet int-range
+	-- [lo,hi] (D2b). Java has no unsigned, so 0..255 -> Short. Returns
+	-- {box=, prim=, parse=} or nil when unbounded or non-numeric.
+	local javaSigned = {
+		Byte    = {box = "Byte",    prim = "byte",  parse = "Byte.parseByte"},
+		Short   = {box = "Short",   prim = "short", parse = "Short.parseShort"},
+		Integer = {box = "Integer", prim = "int",   parse = "Integer.parseInt"},
+		Long    = {box = "Long",    prim = "long",  parse = "Long.parseLong"},
+	}
+	function javaNumType(info, facets)
+		if info.jtype ~= "Integer" and info.jtype ~= "Long" then return nil end
+		local box = facets_narrowestSigned(facets)
+		return box and javaSigned[box]
+	end
 ]

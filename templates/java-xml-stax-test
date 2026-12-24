@@ -1,19 +1,11 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
-][@lua --include any shared 'helper' templates
+[@lua --include any shared 'helper' templates
 	return include 'shared/schemaEx'
 ][@lua --include Java/StAX type info
 	include 'shared/facets'
 	include 'includes/java-xml-stax/java_type_info'
-][@lua --c-safe names
-	javaPKGName = "com.mobitv.app"
+][@lua --java-safe names & element types, as the binding assigns them
 	include 'includes/java-xml-stax/java_safe_name'
-	schema = schema.c_safeNames(JAVA_KEYWORDS)
-	guardFrameworkNames(schema)
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx) before the dep walk below.
-	schema.canonicalizeDeps()
+	elmTypes = javaTypes()
 ]package com.mobitv.app;
 
 /* Round-trip driver: build a sample tree, marshal it to XML via StAX, unmarshal
@@ -23,14 +15,11 @@ public class RunTest {
 
 [@lua -- emit a builder method per complex type
 	local outbuf = stringBuffer:new()
-	local depOrder = schema.sortDependencies()
-	-- drop the root and collapse duplicates (see binding template)
-	local depOrderSansRoot = normalizeDepList(schema, depOrder)
 	-- A recursive type's builder calls itself (directly or mutually); cap
 	-- re-entry at twice per active path with a per-type static counter so the
 	-- recursion edge is exercised while the synthesised tree stays finite.
-	table.map(depOrderSansRoot, function(_, node)
-		if next(node.dependents) then
+	table.map(elmTypes, function(_, node)
+		if next(schema_children(node)) then
 			outbuf:append("\tstatic int _"..node.ident.."_d = 0;\n")
 		end
 	end)
@@ -45,22 +34,9 @@ public class RunTest {
 		end
 		return ti.test.assign()
 	end
-	-- D2b: narrowed boxed type + primitive cast for numeric facet ranges,
-	-- mirroring the binding so builder temporaries match the setter signature.
-	local javaSigned = {
-		Byte    = {box = "Byte",    prim = "byte"},
-		Short   = {box = "Short",   prim = "short"},
-		Integer = {box = "Integer", prim = "int"},
-		Long    = {box = "Long",    prim = "long"},
-	}
-	local function javaNumType(ti, facets)
-		if ti.jtype ~= "Integer" and ti.jtype ~= "Long" then return nil end
-		local box = facets_narrowestSigned(facets)
-		return box and javaSigned[box]
-	end
-	-- Emit a `<box> tmp = ...;` assignment matching the (possibly narrowed)
-	-- field type, then return it. Narrowed numerics use a primitive cast so
-	-- both int- and long-sourced samples assign cleanly.
+	-- Emit a `<box> tmp = ...;` assignment matching the (possibly narrowed,
+	-- D2b) field type, then return it. Narrowed numerics use a primitive cast
+	-- so both int- and long-sourced samples assign cleanly.
 	local function assignTmp(ti, facets)
 		local nw = javaNumType(ti, facets)
 		if nw then
@@ -73,14 +49,14 @@ public class RunTest {
 		return "\t\t\t" .. ti.jtype .. " tmp;\n"
 			.. assign:gsub("_+__T__", "tmp")
 	end
-	table.map(depOrderSansRoot, function(_, node)
-		local hasContent = next(node.content) ~= nil
+	table.map(elmTypes, function(_, node)
+		local text = schema_text(node)
 		local jn = node.ident
 		outbuf:append(table.concat({
 			"\tstatic ", jn, " build_", node.ident, "() {\n",
 			"\t\t", jn, " e = new ", jn, "();\n",
 		}))
-		table.map(node.attributes, function(attribName, attribute)
+		table.map(schema_attrs(node), function(_, attribute)
 			local ti = java_type_info[attribute.type]
 			outbuf:append(table.concat({
 				"\t\t{\n",
@@ -89,17 +65,18 @@ public class RunTest {
 				"\t\t}\n",
 			}))
 		end)
-		if hasContent then
-			local ti = java_type_info[node.content.type]
+		if text then
+			local ti = java_type_info[text.type]
 			outbuf:append(table.concat({
 				"\t\t{\n",
-				assignTmp(ti, node.content.facets),
+				assignTmp(ti, text.facets),
 				"\t\t\te.set_text(tmp);\n",
 				"\t\t}\n",
 			}))
 		end
-		table.map(node.dependents, function(depName, dep)
-			if next(dep.dependents) then
+		table.map(schema_children(node), function(_, edge)
+			local dep = edge.type
+			if next(schema_children(dep)) then
 				-- recursion-capable child: guard with its re-entry counter
 				outbuf:append(table.concat({
 					"\t\tif (_", dep.ident, "_d < 2) {\n",
@@ -122,10 +99,10 @@ public class RunTest {
 		Document doc = new Document();
 [@lua -- one round-trip per top-level root element
 	local outbuf = stringBuffer:new()
-	table.map(schema.types[schema.root].dependents, function(name, node)
+	table.map(schema_children(schema_document()), function(_, edge)
 		outbuf:append(table.concat({
 			"\t\t{\n",
-			"\t\t\tElement root = build_", node.ident, "();\n",
+			"\t\t\tElement root = build_", edge.type.ident, "();\n",
 			"\t\t\tString s1 = doc.marshal(root);\n",
 			"\t\t\tElement back = doc.unmarshal(s1);\n",
 			"\t\t\tString s2 = doc.marshal(back);\n",

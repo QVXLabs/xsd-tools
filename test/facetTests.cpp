@@ -218,13 +218,14 @@ TEST(Bug, NumericFacetFullPrecision) {
 	EXPECT_TRUE(has(out, "minInclusive = 2.5"));
 }
 
-/* Java centralizes attribute unmarshalling in Element.unmarshal via a native
- * switch (compiler-lowered to hashCode dispatch); no per-class readAttributes,
- * and the field is package-private so the driver can assign it. */
-TEST(Attr, JavaDispatchCentralized) {
+/* Java unmarshals attributes per type: a native switch on the local name
+ * (compiler-lowered to hashCode dispatch) that also checks the namespace, so
+ * same-named types cannot collide and the field stays private. */
+TEST(Attr, JavaDispatchPerType) {
 	const std::string out = gen("java-xml-stax", CORPUS + "testA013.xsd");
-	EXPECT_TRUE(has(out, "switch (localName())"));
-	EXPECT_TRUE(has(out, "myAttr\": o._myAttr = av;"));
-	EXPECT_FALSE(has(out, "readAttributes"));
-	EXPECT_TRUE(has(out, "\tString _myAttr;"));
+	EXPECT_FALSE(has(out, "switch (localName())"));
+	EXPECT_TRUE(has(out, "void readAttribute(String ns, String an, String av)"));
+	EXPECT_TRUE(has(out, "switch (an) {"));
+	EXPECT_TRUE(has(out, "if (ns == null) _myAttr = av;"));
+	EXPECT_TRUE(has(out, "\tprivate String _myAttr;"));
 }
