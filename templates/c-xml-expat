@@ -1,7 +1,4 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
-][@lua --include any shared 'helper' templates
+[@lua --include any shared 'helper' templates
 	return include 'shared/schemaEx'
 ][@lua --include facet helpers
 	include 'shared/facets'
@@ -20,8 +17,8 @@
 	end
 ][@lua --rename any non-c-safe names to c-safe names & sort dependencies so that they are matched correctly
 	include 'c-xml-expat-sax/idents'
-	depOrder = schema.sortDependencies()
-	depOrderSansRoot = table.filter(depOrder, function(k,v) return v.name ~= schema.root and v or nil end)
+	depOrderSansRoot = schema_types()
+	depOrder = table.merge(depOrderSansRoot, { schema_document() })
 	-- an element's name as expat reports it: "uri:local", bare outside a namespace
 	function elmExpatName(node)
 		return xmlns_expatName(node.namespace, node.name)
@@ -30,20 +27,17 @@
 	-- for the document. They key the parse and marshal stacks, label the
 	-- element dispatch cases and are the public <ns>_ElementId enumerators.
 	elmid_assign(depOrderSansRoot, elmExpatName)
-	schema.types[schema.root].elmid = 0
+	schema_document().elmid = 0
 	function elmId(node) return CNS..'_ELMID_'..node.ident end
 	-- struct of an element / callback struct of its marshal scope
 	function elmType(node) return cns..'_'..node.ident end
 	function scopeType(node) return cns..'_marshal_'..node.ident end
 ][@lua -- find all unique types used in xsd
-	uniqueXSDTypes = schema.uniqueTypes()
+	uniqueXSDTypes = schema_builtinsUsed()
 	-- map xsd types to unique c-types
 	uniqueCTypes = {}
 	table.map(uniqueXSDTypes, function(_, v)
 		local ctype = c_type_info[v]
-		-- a complex/element type name has no scalar binding (it is round-tripped
-		-- via its own start/end dispatch, not a leaf helper); skip it here
-		if not ctype then return end
 		uniqueCTypes[ctype] = ctype
 		if 'c_list' == ctype.type then
 			local baseType = ctype.baseType()
@@ -51,13 +45,13 @@
 		end
 	end)
 	-- D2b: facet-narrowed scalar ctypes need their helpers emitted too.
-	table.map(schema.types, function(_, node)
-		local function add(t, facets)
-			local ct = c_narrowCType(t, facets)
+	table.map(depOrderSansRoot, function(_, node)
+		local function add(t)
+			local ct = c_narrowCType(t.type, t.facets)
 			if ct then uniqueCTypes[ct] = ct end
 		end
-		if next(node.content) then add(node.content.type, node.content.facets) end
-		table.map(node.attributes, function(_, a) add(a.type, a.facets) end)
+		add(schema_text(node) or {})
+		table.map(schema_attrs(node), function(_, a) add(a) end)
 	end)
 	-- seperate list types from non-list types, ordered deterministically by C
 	-- type name: uniqueCTypes is keyed by ctype objects, so its raw iteration
@@ -76,7 +70,7 @@
 	uniqueLists = sortedCTypes(function(v) return 'c_list' == v.type end)
 	uniqueNonLists = sortedCTypes(function(v) return 'c_list' ~= v.type end)
 ][@lua -- create friendly root schema name
-	schemaName = schema.types[schema.root].name:gsub("_xsd$", "")
+	schemaName = __SCHEMA_NAME__:gsub("_xsd$", "")
 	-- Emit a C string literal plus its exact byte length for a length-aware
 	-- append: `"<esc>", N`. Avoids a runtime strlen on compile-time literals.
 	function cLit(s)
@@ -126,15 +120,10 @@
 ][@lua -- XML-namespace emission (shared/xmlns), a no-op for a schema without
 	-- a targetNamespace. Every namespace gets a prefix (`tns` when there is only
 	-- one), all declared on each document-root start tag.
-	local xmlPrefix, xmlUris = xmlns_prefixes(xmlns_uris(schema.types), 'tns')
-	xmlnsDecls = xmlns_decls(xmlPrefix, xmlUris)
+	local xml = xmlns_names(depOrderSansRoot, 'tns')
+	xmlnsDecls = xml.decls
 	-- element/attribute name as marshalled: prefixed when in a namespace
-	function elmQName(node)
-		return xmlns_qname(xmlPrefix, node.namespace, node.name)
-	end
-	function attrQName(a)
-		return xmlns_qname(xmlPrefix, xmlns_attrNS(a), a.name)
-	end
+	elmQName, attrQName = xml.elm, xml.attr
 	-- where the parse record of `node` keeps the value of by-pointer attribute `a`
 	function attrSlot(node, a)
 		return c_attrMember(a).ctype.buildVar(
@@ -230,14 +219,15 @@ typedef enum {
 			'typedef struct {\n',
 			'\t', cns, '_ElementId\teid_;\n',
 		}))
-		table.map(node.attributes, function(name, xsdType)
+		table.map(schema_attrs(node), function(_, xsdType)
 			-- emit the attribute annotation (#4) above its field
 			outbuf:append(docComment(xsdType.documentation, 'c', '\t'))
 			outbuf:append('\t'..c_attrMember(xsdType).statement())
 		end)
-		if next(node.content) then
+		local text = schema_text(node)
+		if text then
 			outbuf:append(table.concat({
-				'\t', c_narrowCType(node.content.type, node.content.facets).c_type.statement("Content"),
+				'\t', c_narrowCType(text.type, text.facets).c_type.statement("Content"),
 			}))
 		end
 		outbuf:append('} '..elmType(node)..';\n\n')
@@ -280,9 +270,16 @@ typedef struct [@lua return cns]_marshaller {
 [@lua --output marshalling callback structs
 	local outbuf = stringBuffer:new()
 	-- function for finding leaf nodes
-	local isNotLeaf = (function(k,v) return next(v.dependents) and v or nil end)
-	local isLeaf    = (function(k, v) return (not next(v.dependents)) and v or nil end)
-	local nonLeaf   = table.filter(depOrder, isNotLeaf)
+	local function isLeaf(node) return not next(schema_children(node)) end
+	local nonLeaf = table.filter(depOrder, function(_, v)
+		return not isLeaf(v) and v or nil
+	end)
+	-- the child types of `node` that are leaves, or those that are not
+	local function childTypes(node, leaf)
+		return table.filter(schema_children(node), function(_, edge)
+			return isLeaf(edge.type) == leaf and edge.type or nil
+		end)
+	end
 	-- forward-declare every callback struct so a member may reference any other
 	-- (or its own) struct by pointer before it is defined; this is what lets a
 	-- recursive type's struct hold a marshaller returning that same struct.
@@ -294,7 +291,7 @@ typedef struct [@lua return cns]_marshaller {
 	table.map(nonLeaf, function(k, node)
 		outbuf:append('struct '..scopeType(node)..' {\n')
 		-- leaf children marshal in one void call
-		table.map(table.filter(node.dependents, isLeaf), function(_, child)
+		table.map(childTypes(node, true), function(_, child)
 			outbuf:append(string.format(
 				'\tvoid (*marshal_%s)(%s_marshaller* pMarshaller, const %s* pObj);\n',
 				child.ident,
@@ -304,7 +301,7 @@ typedef struct [@lua return cns]_marshaller {
 		end)
 		-- non-leaf children return a pointer to their own (static) callback
 		-- struct, so the return type need only be forward-declared -> cycles ok
-		table.map(table.filter(node.dependents, isNotLeaf), function(_, child)
+		table.map(childTypes(node, false), function(_, child)
 			outbuf:append(string.format(
 				'\tconst %s* (*marshal_%s)(%s_marshaller* pMarshaller, const %s* pObj);\n',
 				scopeType(child),
@@ -318,8 +315,8 @@ typedef struct [@lua return cns]_marshaller {
 	return outbuf:str()
 ][@lua
 	-- marshalEntry: the entry's declarator, shared with its definition
-	local root = schema.types[schema.root]
-	marshalEntry = next(root.dependents)
+	local root = schema_document()
+	marshalEntry = next(schema_children(root))
 		and 'const '..scopeType(root)..'*' or 'void'
 	return marshalEntry..' '..cns..'_marshal('..cns..'_marshaller* pMarshaller);\n'
 ][@lua return cns]_buffer [@lua return cns]_marshal_flush([@lua return cns]_marshaller* pMarshaller, int isDocEnd);
@@ -389,7 +386,7 @@ typedef struct {
 	local outbuf = stringBuffer:new()
 	table.map(depOrderSansRoot, function(_, node)
 		local slots = stringBuffer:new()
-		table.map(node.attributes, function(_, a)
+		table.map(schema_attrs(node), function(_, a)
 			local m = c_attrMember(a)
 			if m.byPtr then
 				slots:append('\t\t\t'..m.ctype.c_type.statement(a.ident))
@@ -548,14 +545,14 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 
 [@lua --output marshalling functions
 	-- One marshal function is specialised per (parent -> child) edge of the
-	-- dependents graph, not per node. A node reachable from more than one
+	-- type graph, not per node. A node reachable from more than one
 	-- parent -- in particular a recursive node, which is its own ancestor --
 	-- must close the open-tag stack down to whichever element actually
 	-- encloses it at this call site; baking the parent's hash into a
 	-- per-edge function is what carries that context (a single per-node
 	-- function could only know one parent and would mis-nest the others).
 	local outbuf = stringBuffer:new()
-	local function isLeaf(node) return not next(node.dependents) end
+	local function isLeaf(node) return not next(schema_children(node)) end
 	local function retType(node)
 		return isLeaf(node) and 'void' or ('const '..scopeType(node)..'*')
 	end
@@ -573,7 +570,7 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 		-- each closing quote merges with the next attribute name (or the final
 		-- '>'). A document-root tag carries the xmlns declarations.
 		local pending = '<'..elmQName(node)..(isDocRoot and xmlnsDecls or '')
-		table.map(node.attributes, function(k,v)
+		table.map(schema_attrs(node), function(_, v)
 			local m = c_attrMember(v)
 			local marshal = m.ctype.binding.marshal.statement(
 				'pOutStr', m.value('pObj->'), true)
@@ -605,8 +602,9 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 		buf:append(table.concat({
 			'\tcstr_appendN_(pMarshaller, pOutStr, ', cLit(pending..'>'), ');\n',
 		}))
-		if next(node.content) then
-			local contentType = c_narrowCType(node.content.type, node.content.facets)
+		local text = schema_text(node)
+		if text then
+			local contentType = c_narrowCType(text.type, text.facets)
 			buf:append(table.concat({
 				'\t', contentType.binding.marshal.statement('pOutStr', contentType.buildVar('pObj->','Content'))
 			}))
@@ -614,13 +612,13 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 		buf:append('\tmrshllElmStack_push_(pMarshaller, &pMarshaller->mrshllElmStk_, elemRec);\n')
 		return buf:str()
 	end
-	-- collect every (parent, child) edge; depOrder includes the schema root,
+	-- collect every (parent, child) edge; depOrder includes the document,
 	-- whose children are the document elements
-	local nonLeaf = table.filter(depOrder, function(k,v) return next(v.dependents) and v or nil end)
+	local nonLeaf = table.filter(depOrder, function(k,v) return not isLeaf(v) and v or nil end)
 	local edges = {}
 	table.map(nonLeaf, function(_, parent)
-		table.map(parent.dependents, function(_, child)
-			edges[#edges+1] = { parent = parent, child = child }
+		table.map(schema_children(parent), function(_, edge)
+			edges[#edges+1] = { parent = parent, child = edge.type }
 		end)
 	end)
 	-- forward-declare every edge function (the callback structs below take
@@ -635,8 +633,8 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 	-- one static callback struct per non-leaf node, wiring each child to the
 	-- edge function for (this node -> child)
 	table.map(nonLeaf, function(_, node)
-		local wiring = table.filter(node.dependents, function(childName, child)
-			return '.marshal_'..child.ident..' = '..edgeFn(node, child)
+		local wiring = table.filter(schema_children(node), function(_, edge)
+			return '.marshal_'..edge.type.ident..' = '..edgeFn(node, edge.type)
 		end)
 		outbuf:append(table.concat({
 			'static const ', scopeType(node), ' ', retFuncs(node),
@@ -654,7 +652,7 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 			'\t', cns, '_cstr* pOutStr = &pMarshaller->mrshllBuf_;\n',
 			'\tconst ', cns, '_mrshllElmRec elemRec = {', elmId(child), '};\n',
 			'\tif (!marshal_adjustElmStk_(pMarshaller, ', elmId(parent), ')) return', retVal, ';\n',
-			emitBody(child, parent == schema.types[schema.root]),
+			emitBody(child, parent == schema_document()),
 		}))
 		if not isLeaf(child) then
 			outbuf:append('\treturn'..retVal..';\n')
@@ -673,7 +671,7 @@ marshal_adjustElmStk_([@lua return cns]_marshaller* pMarshaller, [@lua return cn
 	cstr_init_(pMarshaller, &pMarshaller->mrshllBuf_);
 	mrshllElmStack_push_(pMarshaller, &pMarshaller->mrshllElmStk_, elemRec);
 	cstr_appendN_(pMarshaller, pOutStr, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", 38);
-[@lua if next(schema.types[schema.root].dependents) then return "\treturn &"..cns.."_retFuncs_document;" end]
+[@lua if next(schema_children(schema_document())) then return "\treturn &"..cns.."_retFuncs_document;" end]
 }
 
 [@lua return cns]_buffer
@@ -754,11 +752,11 @@ prsElmRec_init_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marshall
 			'\t\t\tpElmRec->typeId_ = ', elmId(node), ';\n',
 			'\t\t\tpElm->eid_ = pElmRec->typeId_;\n',
 		}))
-		if next(node.content) then
+		if schema_text(node) then
 			body:append('\t\t\tpElmRec->wantsContent_ = 1;\n')
 		end
 		-- a default or fixed value stands in for an absent attribute
-		table.map(node.attributes, function(name, attrib)
+		table.map(schema_attrs(node), function(_, attrib)
 			local preset = attrib.default or attrib.fixed
 			if preset then
 				local m = c_attrMember(attrib)
@@ -766,11 +764,11 @@ prsElmRec_init_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marshall
 					'"'..cStrEsc(preset)..'"', m.var(obj)), '\t\t\t\t'))
 			end
 		end)
-		if next(node.attributes) then
+		if next(schema_attrs(node)) then
 			-- Match on the attribute's name as expat reports it: "uri:local" for
 			-- a qualified attribute, else the bare name.
 			local attrKeys, attrOf = {}, {}
-			table.map(node.attributes, function(_, a)
+			table.map(schema_attrs(node), function(_, a)
 				local key = xmlns_expatName(xmlns_attrNS(a), a.name)
 				attrKeys[#attrKeys+1] = key
 				attrOf[key] = a
@@ -798,12 +796,12 @@ prsElmRec_init_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marshall
 		return body:str()
 	end
 	-- child -> accepting parents (a type reachable from several parents, e.g.
-	-- a recursive type, accepts under each); the schema root is the document
+	-- a recursive type, accepts under each); depOrder ends with the document
 	local childParents = {}
 	table.map(depOrder, function(_, parent)
-		table.map(parent.dependents, function(_, child)
-			childParents[child] = childParents[child] or {}
-			childParents[child][elmId(parent)] = true
+		table.map(schema_children(parent), function(_, edge)
+			childParents[edge.type] = childParents[edge.type] or {}
+			childParents[edge.type][elmId(parent)] = true
 		end)
 	end)
 	-- group element types by the hash of their expat name for the switch cases
@@ -864,14 +862,15 @@ prsElmRec_destory_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marsh
 		-- scalar delete.statement is empty, so skip its indentation entirely)
 		local elm = 'pElmRec->element_.'..node.ident..'_'
 		local objName = elm..'.'
-		table.map(node.attributes, function(name, attrib)
+		table.map(schema_attrs(node), function(_, attrib)
 			local m = c_attrMember(attrib)
 			local stmt = m.ctype.delete.statement(m.value(objName))
 			if stmt ~= '' then outbuf:append('\t\t\t'..stmt) end
 		end)
 		-- output destructor for content
-		if next(node.content) then
-			local contentType = c_narrowCType(node.content.type, node.content.facets)
+		local text = schema_text(node)
+		if text then
+			local contentType = c_narrowCType(text.type, text.facets)
 			local stmt = contentType.delete.statement(
 				contentType.buildVar(objName, "Content"))
 			if stmt ~= '' then outbuf:append('\t\t\t'..stmt) end
@@ -949,12 +948,13 @@ prsElmRec_destory_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marsh
 	local outbuf = stringBuffer:new()
 	table.map(depOrderSansRoot, function(_, node)
 		local body = stringBuffer:new()
-		if node.content.facets then
-			local ct = c_narrowCType(node.content.type, node.content.facets)
+		local text = schema_text(node)
+		if text and text.facets then
+			local ct = c_narrowCType(text.type, text.facets)
 			body:append(cChecks(ct, ct.buildVar('pObj->', 'Content'),
-				node.content.facets))
+				text.facets))
 		end
-		table.map(node.attributes, function(name, attr)
+		table.map(schema_attrs(node), function(_, attr)
 			if attr.facets then
 				local m = c_attrMember(attr)
 				local checks = cChecks(m.ctype, m.value('pObj->'), attr.facets)
@@ -992,7 +992,7 @@ prsElmRec_invoke_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marsha
 		outbuf:append(table.concat({'\t\tcase ', elmId(node), ':\n'}))
 		-- the record was copied since its attributes were parsed: re-point
 		-- each by-pointer attribute at this copy's value
-		table.map(node.attributes, function(_, a)
+		table.map(schema_attrs(node), function(_, a)
 			local m = c_attrMember(a)
 			if m.byPtr then
 				local ptr = m.var('pElmRec->element_.'..node.ident..'_.')
@@ -1001,8 +1001,9 @@ prsElmRec_invoke_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marsha
 				}))
 			end
 		end)
-		if next(node.content) then
-			local contentType = c_narrowCType(node.content.type, node.content.facets)
+		local text = schema_text(node)
+		if text then
+			local contentType = c_narrowCType(text.type, text.facets)
 			-- NUL-terminate the accumulated text once, then read it as a C string
 			outbuf:append(
 				'\t\t\tcstr_terminate_(pMarshaller, &pElmRec->contentAccum_);\n')

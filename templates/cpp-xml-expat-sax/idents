@@ -1,12 +1,12 @@
 [@lua -- Identifier assignment and field model shared by the cpp-xml-expat
 	-- binding and its -test driver, which must agree on every generated name.
 	include 'includes/cpp-xml-expat/keywords'
-	schema = schema.c_safeNames(CPP_KEYWORDS, CPP_TYPE_NAMES)
-	-- the synthetic schema root is the document scope
-	schema.types[schema.root].ident = 'document'
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx)
-	schema.canonicalizeDeps()
+	schema_assignIdents(CPP_KEYWORDS, CPP_TYPE_NAMES)
+	-- the synthetic document is the document scope
+	rootNode = schema_document()
+	rootNode.ident = 'document'
+	-- every element once, dependencies first
+	elements = schema_types()
 
 	function sortedKeys(tbl)
 		local keys = {}
@@ -14,24 +14,11 @@
 		table.sort(keys)
 		return keys
 	end
-	-- the elements of `nodes` once each, without the schema root
-	function uniqueElements(nodes)
-		local seen, out = {}, {}
-		table.map(nodes, function(_, node)
-			if node == schema.types[schema.root] or not node.ident
-					or seen[node.ident] then
-				return
-			end
-			seen[node.ident] = true
-			out[#out + 1] = node
-		end)
-		return out
-	end
-	-- children of an element once each, by identifier
+	-- child element types of an element, in wire-name order
 	function children(node)
-		local out = uniqueElements(node.dependents)
-		table.sort(out, function(a, b) return a.ident < b.ident end)
-		return out
+		return table.filter(schema_children(node), function(_, edge)
+			return edge.type
+		end)
 	end
 
 	-- One attribute, or the text content, of an element:
@@ -74,28 +61,25 @@
 		if attrFields[node] then return attrFields[node] end
 		local taken = {}
 		table.map(CPP_KEYWORDS, function(k) taken[k] = true end)
-		table.map(node.attributes, function(_, a) taken[a.ident] = true end)
-		local out = {}
-		table.map(sortedKeys(node.attributes), function(_, name)
-			local a = node.attributes[name]
+		table.map(schema_attrs(node), function(_, a) taken[a.ident] = true end)
+		attrFields[node] = table.filter(schema_attrs(node), function(_, a)
 			local hasValue = attrHasValue(a)
 			local f = makeField(a.type, a.facets, a.ident, a.ident..'Count',
 				hasValue)
 			if f.cnt then
-				f.cnt = schema.sanitizeIdent(a.ident..'Count', taken)..'_'
+				f.cnt = schema_sanitizeIdent(a.ident..'Count', taken)..'_'
 			end
-			f.name, f.a, f.optional = name, a, not hasValue
-			out[#out + 1] = f
+			f.name, f.a, f.optional = a.name, a, not hasValue
+			return f
 		end)
-		attrFields[node] = out
-		return out
+		return attrFields[node]
 	end
 
 	-- Field of a node's text content, nil without content. A scalar is always
 	-- a plain value.
 	function contentField(node)
-		if not next(node.content) then return nil end
-		return makeField(node.content.type, node.content.facets, 'content',
+		local text = schema_text(node)
+		return text and makeField(text.type, text.facets, 'content',
 			'contentCount', true)
 	end
 
@@ -113,18 +97,15 @@
 	-- Named after the element unless a Marshaller member has that name.
 	local taken = {}
 	table.map(CPP_MARSHALLER_NAMES, function(k) taken[k] = true end)
-	local nodes = {}
-	table.map(schema.types, function(_, node)
-		if node.name ~= schema.root then
-			nodes[#nodes + 1] = node
-			taken['open_'..node.ident..'_'] = true
-		end
+	local nodes = table.merge(elements, {})
+	table.map(nodes, function(_, node)
+		taken['open_'..node.ident..'_'] = true
 	end)
 	table.sort(nodes, function(a, b) return a.ident < b.ident end)
 	table.map(nodes, function(_, node)
-		if next(node.dependents) then
-			node.scope = schema.sanitizeIdent(node.ident, taken)
+		if next(schema_children(node)) then
+			node.scope = schema_sanitizeIdent(node.ident, taken)
 		end
 	end)
-	schema.types[schema.root].scope = 'Document'
+	rootNode.scope = 'Document'
 ]
