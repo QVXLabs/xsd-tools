@@ -16,17 +16,25 @@
   -- phantom, never-emitted class for it; redirect the field onto the
   -- already-emitted ancestor class so the binding is self/mutually
   -- referential (Java reference types make the cycle legal) and compiles.
-  local function redirectTypeRefs(node)
+  -- class of the element called `name` in `scope`, after `skip` nearer ones
+  local function enclosingClass(scope, name, skip)
+     if scope.name ~= name then return enclosingClass(scope.outer, name, skip) end
+     if skip > 0 then return enclosingClass(scope.outer, name, skip - 1) end
+     return scope.cls
+  end
+  -- `scope`: the enclosing elements and their classes, nearest first
+  local function redirectTypeRefs(node, scope)
      if type(node) ~= 'table' or not node.fields then return end
      local moves = {}
      for tag, classTbl in pairs(node.fields) do
-        local _, td = next(classTbl)
+        local cls, td = next(classTbl)
         if type(td) == 'table' and td.typeref then
-           local base = javaClassName(td.typeref)
-           local cls = (td.maxOccurs ~= 1) and ('list('..base..')') or base
-           moves[#moves + 1] = { old = tag, tag = td.typeref, cls = cls, td = td }
+           local base = enclosingClass(scope, td.typeref, td.typerefSkip or 0)
+           moves[#moves + 1] = { old = tag, tag = td.typeref, td = td,
+              cls = (td.maxOccurs ~= 1) and ('list('..base..')') or base }
         else
-           redirectTypeRefs(td)
+           redirectTypeRefs(td, { name = tag, outer = scope,
+              cls = cls:match('^list%((.+)%)$') or cls })
         end
      end
      for i = 1, #moves do

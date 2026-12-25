@@ -117,17 +117,26 @@ namespace {
 LuaProcessor::LuaProcessor(lua_State * pLuaState)
 	: LuaProcessorBase(new LuaAdapter(pLuaState))
 	, activePath_(new set<const void*>())
+	, openElements_(new OpenElements())
 { }
 
 LuaProcessor::LuaProcessor(const LuaProcessor& rProcessor)
 	: LuaProcessorBase(rProcessor)
 	, activePath_(rProcessor.activePath_)
+	, openElements_(rProcessor.openElements_)
 { }
 
 LuaProcessor::LuaProcessor(LuaAdapter * pLuaAdapter)
 	: LuaProcessorBase(pLuaAdapter)
 	, activePath_(new set<const void*>())
+	, openElements_(new OpenElements())
 { }
+
+void
+LuaProcessor::inheritPath_(const LuaProcessor& rParent) {
+	activePath_ = rParent.activePath_;
+	openElements_ = rParent.openElements_;
+}
 
 /* virtual */
 LuaProcessor::~LuaProcessor() {
@@ -138,7 +147,7 @@ LuaProcessor::ProcessSchema(const XSD::Elements::Schema* pNode) {
 	if (pNode->isRootSchema()) {
 		/* create root schema table and append it to stack */
 		LuaProcessor processor(luaAdapter_()->Schema());
-		processor.activePath_ = activePath_;
+		processor.inheritPath_(*this);
 		pNode->ParseChildren(processor);
 	} else {
 		/* parse schema children */
@@ -169,7 +178,7 @@ LuaProcessor::processElement_(	const XSD::Elements::Element* pNode,
 			/* enter the type content table & add elements, then leave */
 			LuaType * pLuaType = dynamic_cast<LuaType*>(luaAdapter_());
 			LuaProcessor processor(pLuaType->Content());
-			processor.activePath_ = activePath_;
+			processor.inheritPath_(*this);
 			processor.processElement_(pNode, pOccursSite);
 		} else {
 			/* Default min/maxOccurs is 1 */
@@ -180,7 +189,7 @@ LuaProcessor::processElement_(	const XSD::Elements::Element* pNode,
 			LuaType * pLuaType =
 				pLuaContent->Type(pNode->Name(), maxOccurs, minOccurs);
 			LuaProcessor luaPrcssr(pLuaType);
-			luaPrcssr.activePath_ = activePath_;
+			luaPrcssr.inheritPath_(*this);
 			/* element namespace/form/doc land on the element's type table
 			   before parseType_ descends into the content sub-tables. Setting
 			   the element's doc first lets it win over the referenced type's
@@ -194,9 +203,22 @@ LuaProcessor::processElement_(	const XSD::Elements::Element* pNode,
 			   expand. */
 			const void* pElmKey = &pNode->GetXMLElm();
 			if (0 != activePath_->count(pElmKey)) {
-				pLuaType->TypeRef(pNode->Name());
+				/* open elements of the same name nearer than the target */
+				int nearer = 0;
+				for (OpenElements::const_reverse_iterator it =
+				         openElements_->rbegin(); it->first != pElmKey; ++it)
+					nearer += (it->second == pNode->Name());
+				pLuaType->TypeRef(pNode->Name(), nearer);
 			} else {
+				struct OpenMark {
+					OpenElements&	open_;
+					OpenMark(OpenElements& rOpen, const void* pKey,
+					         const std::string& rName) : open_(rOpen)
+						{ open_.push_back(std::make_pair(pKey, rName)); }
+					~OpenMark() { open_.pop_back(); }
+				};
 				PathMark mark(*activePath_, pElmKey);
+				OpenMark open(*openElements_, pElmKey, pNode->Name());
 				luaPrcssr.parseType_(*pElmType);
 			}
 		}

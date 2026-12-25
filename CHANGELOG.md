@@ -120,6 +120,15 @@ All notable changes to xsd-tools are documented here. The format is based on
   - Attributes on a mixed-content type are no longer dropped, and a mixed type
     with a child element named `string` keeps its text.
   - Recursive types reached under different ancestors are no longer merged.
+  - A recursive reference resolved to the nearest enclosing element of its
+    name, which is the wrong one when a local element of the same name sits
+    between the reference and the element it loops back to. The model now
+    carries `typerefSkip` (the number of nearer same-named elements to pass
+    over, omitted when 0) and every target honours it. In `java-json.org` a
+    type recursing into itself under a same-named outer element pointed at
+    the outer class.
+  - Elements nested 20 or more deep overran the Lua stack while the model was
+    built (heap corruption or a crash); the stack now grows with the nesting.
   - `python-sax`, `java-xml-stax`, `ts-xml`: an element's namespace and form
     were looked up by bare name, so same-named elements shared one; the second
     of two same-named types was unreachable when parsing (`java-xml-stax`,

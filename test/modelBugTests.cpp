@@ -42,7 +42,8 @@ static const char* const kFixtures[] = {
 	"bug_empty_child", "bug_empty_child_builtin_name", "bug_occurs_per_parent",
 	"bug_attr_default_identity", "bug_same_name_dispatch", "bug_ns_mixed_form",
 	"bug_ns_unqualified_local", "bug_ns_two_namespaces",
-	"bug_mixed_string_child", "bug_recursive_two_contexts"
+	"bug_mixed_string_child", "bug_recursive_two_contexts",
+	"bug_recursive_shadowed", "bug_recursive_namesake", "bug_deep_nesting"
 };
 
 static std::string fixture(const std::string& name) {
@@ -372,6 +373,23 @@ TEST(Model, MixedTypeKeepsAttribute) {
 	EXPECT_TRUE(has(dump, "emphasis = {"));
 }
 
+/* A recursive reference says how many nearer elements of the same name it
+ * passes over; one to the nearest says nothing. */
+TEST(Model, RecursiveRefCountsShadowingElements) {
+	const std::string dump = gen("test", fixture("bug_recursive_shadowed"));
+	EXPECT_TRUE(has(dump, "typeref = a"));
+	EXPECT_TRUE(has(dump, "typerefSkip = 1"));
+	EXPECT_FALSE(has(gen("test", fixture("bug_recursive_two_contexts")),
+	                 "typerefSkip"));
+}
+
+/* Each open element holds Lua stack slots; 24 levels overran the stack. */
+TEST(Model, DeeplyNestedElementsAreAllEmitted) {
+	const std::string dump = gen("test", fixture("bug_deep_nesting"));
+	EXPECT_TRUE(has(dump, "e23 = {"));
+	EXPECT_TRUE(has(dump, "leaf = {"));
+}
+
 /* ---- generation ---- */
 
 /* Every binding and every driver generates for every bug fixture. */
@@ -625,4 +643,30 @@ TEST(ModelBug, RecursiveTypesInTwoContextsStayApart) {
 		"</item></wrap></right></root>",
 		"root[left[wrap @color[item[wrap @color]]],"
 		"right[wrap @weight[item[wrap @weight]]]]");
+}
+
+/* The local `a` (with `x`) refers back to the global `a` (with `b`), not to
+ * itself, although it is the nearest enclosing element of that name. */
+TEST(ModelBug, ShadowedRecursiveRefReachesTheOuterElement) {
+	const std::string xsd = fixture("bug_recursive_shadowed");
+	expectEchoShape("bug_recursive_shadowed",
+	                "<a><b><a x=\"1\"><a><b/></a></a></b></a>",
+	                "a[b[a @x[a[b]]]]");
+	EXPECT_TRUE(has(strip(gen("python-json", xsd)),
+	                "json_a1._children={\"a\":\"a\"}"));
+	/* the global `a` is accepted under the local one and the document */
+	EXPECT_TRUE(has(gen("c-xml-expat", xsd),
+	                "parentId == XML_ELMID_a1 || parentId == XML_ELMID_document"));
+	EXPECT_TRUE(has(strip(gen("java-json.org", xsd)), "privateA_a=null;"));
+}
+
+/* The reverse: a type that recurses into itself under a same-named global
+ * element keeps recursing into itself (`y` at every depth). */
+TEST(ModelBug, RecursiveRefIgnoresOuterNamesake) {
+	const std::string xsd = fixture("bug_recursive_namesake");
+	expectEchoShape("bug_recursive_namesake",
+	                "<a><b><a y=\"1\"><a y=\"2\"><a y=\"3\"/></a></a></b></a>",
+	                "a[b[a @y[a @y[a @y]]]]");
+	EXPECT_TRUE(has(strip(gen("java-json.org", xsd)),
+	                "publicclassA23implementsMarshalable{privateA23_a=null;"));
 }

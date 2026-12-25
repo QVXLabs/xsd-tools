@@ -22,6 +22,7 @@
  */
 
 #include <iostream>
+#include <stdexcept>
 #include "./src/Processors/LuaAdapter.hpp"
 #define SCHEMA_TAG     "schema"
 #define ATTRIBUTE_TAG  "attributes"
@@ -38,6 +39,7 @@
 #define TYPEREF_TAG    "typeref"
 #define BUILTIN_TAG    "builtin"
 #define MIXED_TAG      "mixed"
+#define TYPEREFSKIP_TAG "typerefSkip"
 #define DEBUG_LUASTACK (0)
 
 using namespace std;
@@ -93,7 +95,12 @@ static void luaStackDumpRec_(lua_State * pLuaState, int stackIndex = 0);
 /* Class LuaAdapter */
 LuaAdapter::LuaAdapter(lua_State* pLuaState)
 	: pLuaState_(pLuaState)
-{ }
+{
+	/* every adapter holds stack slots while it lives, so element nesting
+	   needs the stack grown: Lua guarantees LUA_MINSTACK slots only */
+	if (NULL != pLuaState && !lua_checkstack(pLuaState, LUA_MINSTACK))
+		throw std::runtime_error("schema is nested too deeply");
+}
 
 /* virtual */
 LuaAdapter::~LuaAdapter()
@@ -277,13 +284,18 @@ LuaType::Documentation(const std::string& rText) {
 }
 
 void
-LuaType::TypeRef(const std::string& rElemName) {
+LuaType::TypeRef(const std::string& rElemName, int skip) {
 	/* mark this node as a by-name reference to an enclosing element's type
 	   instead of expanding it inline, which would not terminate. Templates
-	   resolve the name to the nearest enclosing element (shared/schemaEx). */
+	   resolve the name to the nearest enclosing element after passing over
+	   `skip` nearer ones (shared/schemaEx); the count is omitted when 0. */
 	lua_State * pLuaState = getLuaState_();
 	lua_pushstring(pLuaState, rElemName.c_str());
 	lua_setfield(pLuaState, -2, TYPEREF_TAG);
+	if (0 < skip) {
+		lua_pushinteger(pLuaState, skip);
+		lua_setfield(pLuaState, -2, TYPEREFSKIP_TAG);
+	}
 }
 
 void
