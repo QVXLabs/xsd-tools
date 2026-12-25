@@ -1,6 +1,4 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
+[@lua --include any shared 'helper' templates
 	include 'shared/schemaEx'
 	include 'shared/facets'
 	include 'shared/doc'
@@ -13,15 +11,12 @@
 		dbgPrint(CNAMESPACE_HELP)
 		os.exit()
 	end
-][@lua -- identifiers, dependency order, element ids and XML names
+][@lua -- identifiers, element ids and XML names
 	include 'cpp-xml-expat-sax/idents'
-	rootNode = schema.types[schema.root]
-	schemaName = rootNode.name:gsub("_xsd$", "")
+	schemaName = schema_baseName()
 	-- include-guard stem of the schema header
 	guardName = schemaName:upper():gsub('[^%w_]', '_')
-	depOrder = schema.sortDependencies()
-	-- every element once, dependencies first
-	depOrderSansRoot = uniqueElements(depOrder)
+	depOrderSansRoot = elements
 	-- an element's name as expat reports it: "uri:local", bare outside a namespace
 	function elmExpatName(node)
 		return xmlns_expatName(node.namespace, node.name)
@@ -42,28 +37,14 @@
 	-- elements by ascending id (enumerators, switch cases) and by identifier
 	depOrderByHash = sortedNodes(function(n) return elmid_hex(n.elmid) end)
 	depOrderByIdent = sortedNodes(function(n) return n.ident end)
-	function isLeaf(node) return not next(node.dependents) end
-	-- child -> ids of the elements it may appear under (a type reachable from
-	-- several parents accepts under each); the schema root is the document
-	childParents = {}
-	table.map(depOrder, function(_, parent)
-		table.map(parent.dependents, function(_, child)
-			childParents[child] = childParents[child] or {}
-			childParents[child][elmId(parent)] = true
-		end)
-	end)
+	function isLeaf(node) return not schema_hasChildren(node) end
 	-- XML namespaces (shared/xmlns), a no-op for a schema without a
 	-- targetNamespace. Every namespace gets a prefix (`tns` when there is only
 	-- one), all declared on each document-root start tag.
-	local xmlPrefix, xmlUris = xmlns_prefixes(xmlns_uris(schema.types), 'tns')
-	xmlnsDecls = xmlns_decls(xmlPrefix, xmlUris)
+	local xml = xmlns_names(elements, 'tns')
+	xmlnsDecls = xml.decls
 	-- element/attribute name as marshalled: prefixed when in a namespace
-	function elmQName(node)
-		return xmlns_qname(xmlPrefix, node.namespace, node.name)
-	end
-	function attrQName(a)
-		return xmlns_qname(xmlPrefix, xmlns_attrNS(a), a.name)
-	end
+	elmQName, attrQName = xml.elm, xml.attr
 	-- sdbm hash as an unsigned hex literal (the engine integer is signed)
 	function hashLit(h) return ('0x%xU'):format(h) end
 	-- sort key ordering names by unsigned hash value
@@ -580,9 +561,9 @@
 		end)
 		out:append('\tcase '..label..':\n')
 		table.map(group, function(_, child)
-			local conds = {}
-			table.map(childParents[child] or {}, function(parentId)
-				conds[#conds + 1] = parentId..' == parent'
+			-- accepted under each parent (a recursive type has several)
+			local conds = table.filter(schema_parents(child), function(_, parent)
+				return elmId(parent)..' == parent'
 			end)
 			table.sort(conds)
 			local cond = #conds > 0 and table.concat(conds, ' || ') or 'false'
@@ -641,9 +622,10 @@
 			pending = ''
 		end
 		-- a document root declares the namespaces
-		local parents = childParents[node] or {}
-		if xmlnsDecls ~= '' and parents[elmId(rootNode)] then
-			if next(parents, next(parents)) then
+		local parents = schema_parents(node)
+		local isDocRoot = table.find(parents, function(_, p) return p == rootNode end)
+		if xmlnsDecls ~= '' and isDocRoot then
+			if #parents > 1 then
 				flush('\t')
 				body:append('\tif (!parent.depth) {\n'..appendLit(xmlnsDecls, '\t\t')
 					..'\t}\n')

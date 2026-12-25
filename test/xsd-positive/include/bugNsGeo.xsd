@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Imported namespace for bug_ns_two_namespaces.xsd: a global `address`. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="urn:example:geo"
+           elementFormDefault="qualified">
+  <xs:element name="address">
+    <xs:complexType>
+      <xs:attribute name="city" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

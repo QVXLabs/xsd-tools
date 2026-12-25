@@ -191,7 +191,8 @@ root array to `xml_marshal`.
 - `xml_unmarshal` parses the **entire** buffer at once — it is not a streaming
   API (unlike SAX's chunked `xml_unmarshal`).
 - The parse stack is a fixed-size array sized to the schema's max element depth;
-  documents nested deeper than the schema allows are not supported.
+  documents nested deeper than the schema allows are not supported. A recursive
+  schema gets 64 further levels; a document nested deeper is rejected.
 - Element/attribute typedefs are **pointer** types (`xml_foo` is
   `struct xml_foo *`).
 - The type enumerators are the element names upper-cased, so two elements that

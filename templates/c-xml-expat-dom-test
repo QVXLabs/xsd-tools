@@ -79,11 +79,8 @@ ctypes = types:new({
 })
 
 -- Synthesize a sample document element. Reimplemented (vs the shared include)
--- to be recursion-safe: dispatch each child on its resolved type's class (a
--- complexType binding is emitted as its own wire element, a scalar via the
--- facet path) rather than isSimpleType(), which misreads a complex child as a
--- leaf. A self/mutually recursive type is its own ancestor, so also cap
--- re-entry per active path to keep the synthesized document finite.
+-- to be recursion-safe: a self/mutually recursive type is its own ancestor, so
+-- re-entry is capped per active path to keep the synthesized document finite.
 local _testDepth = {}
 function complexType:test(XSDName, isRoot)
    local key = self._typedef.struct
@@ -106,14 +103,7 @@ function complexType:test(XSDName, isRoot)
    table.map(self._typedef.content, function(elementName, typedef)
       local ctype = self:_getType(typedef)
       if getmetatable(ctype) == complexType then
-         -- A cyclic reentry is modelled as an empty-content stub (no children,
-         -- no attributes). The marshaller can't round-trip a childless nested
-         -- element, so omit it; the recursion edge is still exercised one level
-         -- up, and the synthesised document stays schema-faithful and finite.
-         if next(ctype._typedef.content)
-               or next(ctype._typedef.attributes) then
-            out:append(ctype:test(elementName))
-         end
+         out:append(ctype:test(elementName))
       else
          out:append(ctype:test(typedef.facets))
       end

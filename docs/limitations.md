@@ -15,11 +15,12 @@ restriction **facets** (enforced in generated code), `xs:include` and
 `xs:import` (same- and cross-namespace), namespaces / `targetNamespace` /
 `elementFormDefault`, and `xs:documentation` (emitted as comments).
 
-How strictly a namespace is checked on input is up to the target. The three
-expat targets (`c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`) match every
-element and attribute on its namespace URI and local name — across several
-namespaces when the schema `xs:import`s them — and do not accept a name in the
-wrong namespace. See each target's page under `docs/templates/`.
+Every XML target (`c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`,
+`python-sax`, `java-xml-stax`, `ts-xml`) matches each element and attribute on
+its namespace URI and local name — across several namespaces when the schema
+`xs:import`s them — and does not accept a name in the wrong namespace. An
+unqualified local element is in no namespace. See each target's page under
+`docs/templates/`.
 
 ## Parsed but ignored (no effect on generated code)
 
@@ -33,8 +34,6 @@ influence the generated marshalling code:
   schema that depends on `redefine` for its types will generate incomplete code
 - `nillable`, `xsi:type` (runtime type substitution), and element-level
   `default` / `fixed`
-- Attributes on **mixed-content** complex types (mixed content is modelled as a
-  string; such attributes are dropped)
 - `xs:documentation` embedded markup — the text is gathered, tags are ignored
 
 ## Not supported — fails with a clean error (never crashes)

@@ -1,36 +1,25 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
-][@lua --include any shared 'helper' templates
+[@lua --include any shared 'helper' templates
 	return include 'shared/schemaEx'
 ][@lua -- include python json type info
 	include 'shared/doc'
 	include 'shared/facets'
 	include 'includes/python-json/python_type_info'
-][@lua --assign python-safe idents (wire names stay verbatim) & sort deps
+][@lua --assign python-safe idents (wire names stay verbatim)
 	pythonKeywords = {}
 	for _, k in ipairs({'False','None','True','and','as','assert','async',
 		'await','break','class','continue','def','del','elif','else',
 		'except','finally','for','from','global','if','import','in','is',
 		'lambda','nonlocal','not','or','pass','raise','return','try','while',
 		'with','yield'}) do pythonKeywords[k] = true end
-	schema = schema.python_safeNames(pythonKeywords)
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx) so every node below is canonical and
-	-- carries .ident directly.
-	schema.canonicalizeDeps()
-	depOrder = schema.sortDependencies()
-	depOrderSansRoot = table.filter(depOrder, function(k,v) return v.name ~= schema.root and v or nil end)
-	-- de-dup so a shared-structure element is not emitted twice (a type reached
-	-- under several parents recurs in the order).
-	local _seen, _uniqTypes = {}, {}
-	table.map(depOrderSansRoot, function(_, node)
-		if not _seen[node] then
-			_seen[node] = true
-			_uniqTypes[#_uniqTypes + 1] = node
-		end
-	end)
-	depOrderSansRoot = _uniqTypes
+	schema_assignIdents(pythonKeywords)
+	elmTypes = schema_types()
+	-- wire-name -> child identifier map of an element, as a Python dict
+	function childrenDict(node)
+		return '{' .. table.concat(table.filter(schema_children(node),
+			function(_, edge)
+				return pyQuote(edge.name) .. ': ' .. pyQuote(edge.type.ident)
+			end), ', ') .. '}'
+	end
 ]# JSON representation: each element marshals to
 #   {"name": <element name>, "attrs": {<attr>: value, ...},
 #    "content": <content>}
@@ -41,7 +30,7 @@
 # override factories['<name>'] to inject a subclass; the unmarshal path always
 # goes through it.
 [@lua -- emit base64/binascii imports only when the schema uses those types
-	local used = schema.uniqueTypes()
+	local used = schema_builtinsUsed()
 	local out = {}
 	if used['base64Binary'] or used['list(base64Binary)'] then
 		out[#out + 1] = 'import base64\n'
@@ -115,7 +104,8 @@ class _jsonelement:
 		end)
 		return out:str()
 	end
-	table.map(depOrderSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
+		local attrs, text = schema_attrs(node), schema_text(node)
 		outbuf:append('\n')
 		-- emit the element/type annotation (#4) above its class
 		outbuf:append(docComment(node.documentation, 'hash', ''))
@@ -125,31 +115,29 @@ class _jsonelement:
 			'        _jsonelement.__init__(self)\n'
 		}))
 		-- output default attribute values
-		if next(node.attributes) then
-			table.map(node.attributes, function(attributeName, attribute)
-				-- emit the attribute annotation (#4) above its field
-				outbuf:append(docComment(attribute.documentation, 'hash', '        '))
-				local preset = attribute.default or attribute.fixed
-				if preset then
-					local pyType = pyjson_type_info[attribute.type]
-					outbuf:append(pyType.default(attribute.ident, preset))
-				else
-					outbuf:append(table.concat({'        self._', attribute.ident, ' = None\n'}))
-				end
-			end)
-		end
+		table.map(attrs, function(_, attribute)
+			-- emit the attribute annotation (#4) above its field
+			outbuf:append(docComment(attribute.documentation, 'hash', '        '))
+			local preset = attribute.default or attribute.fixed
+			if preset then
+				local pyType = pyjson_type_info[attribute.type]
+				outbuf:append(pyType.default(attribute.ident, preset))
+			else
+				outbuf:append(table.concat({'        self._', attribute.ident, ' = None\n'}))
+			end
+		end)
 		outbuf:append(table.concat({
 			'\n',
 			'    def marshal(self):\n',
 			'        attrs = {}\n',
 		}))
 		-- output marshal code for each element attribute
-		table.map(node.attributes, function(attributeName, attribute)
+		table.map(attrs, function(_, attribute)
 			local pyType = pyjson_type_info[attribute.type]
-			outbuf:append(pyType.marshal.attribute(attributeName, attribute.ident))
+			outbuf:append(pyType.marshal.attribute(attribute.name, attribute.ident))
 		end)
-		if next(node.content) then
-			outbuf:append(pyjson_type_info[node.content.type].marshal.content())
+		if text then
+			outbuf:append(pyjson_type_info[text.type].marshal.content())
 		else
 			outbuf:append(table.concat({
 				"        content = []\n",
@@ -165,16 +153,16 @@ class _jsonelement:
 			'        attributes = obj["attrs"]\n',
 		}))
 		-- output unmarshal code for each element attribute
-		if next(node.attributes) then
+		if next(attrs) then
 			outbuf:append('        for attribute in attributes:\n')
-			table.map(node.attributes, function(attributeName, attribute)
+			table.map(attrs, function(_, attribute)
 				local pyType = pyjson_type_info[attribute.type]
-				outbuf:append(pyType.unmarshal.attribute(attributeName, attribute.ident))
+				outbuf:append(pyType.unmarshal.attribute(attribute.name, attribute.ident))
 			end)
 		end
 		outbuf:append('        content = obj["content"]\n')
-		if next(node.content) then
-			outbuf:append(pyjson_type_info[node.content.type].unmarshal.content())
+		if text then
+			outbuf:append(pyjson_type_info[text.type].unmarshal.content())
 		else
 			outbuf:append(table.concat({
 				"        self._content = []\n",
@@ -187,12 +175,12 @@ class _jsonelement:
 		-- emit facet validation (D2) only when the element carries facets;
 		-- skip the empty validate() + call otherwise (T3).
 		local checks = stringBuffer:new()
-		if node.content.facets then
+		if text and text.facets then
 			checks:append('        _v = self._content[0] if self._content else None\n')
-			checks:append(pyChecks(node.ident, 'content', node.content.type,
-				node.content.facets))
+			checks:append(pyChecks(node.ident, 'content', text.type,
+				text.facets))
 		end
-		table.map(node.attributes, function(an, attr)
+		table.map(attrs, function(_, attr)
 			if attr.facets then
 				checks:append('        _v = self._' .. attr.ident .. '\n')
 				checks:append(pyChecks(node.ident, attr.ident, attr.type,
@@ -206,7 +194,7 @@ class _jsonelement:
 			outbuf:append('\n')
 		end
 		-- output 'getters' code for each attribute
-		table.map(node.attributes, function(attributeName, attribute)
+		table.map(attrs, function(_, attribute)
 			outbuf:append(table.concat({
 				'    def ', attribute.ident, '(self):\n',
 				'        return self._', attribute.ident, '\n',
@@ -214,7 +202,7 @@ class _jsonelement:
 			}))
 		end)
 		-- output 'setters' code for each attribute
-		table.map(node.attributes, function(attributeName, attribute)
+		table.map(attrs, function(_, attribute)
 			outbuf:append(table.concat({
 				'    def set_', attribute.ident, '(self, value):\n',
 				'        self._', attribute.ident, '= value\n',
@@ -231,26 +219,19 @@ class _jsonelement:
 	-- so a consumer can still override factories['<ident>'] to inject a subclass.
 	local outbuf = stringBuffer:new()
 	outbuf:append('factories = {\n')
-	table.map(depOrderSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		outbuf:append("    '" .. node.ident .. "': json_" .. node.ident
 			.. ",\n")
 	end)
 	outbuf:append('}\n')
-	local function childrenDict(node)
-		local parts = {}
-		table.map(node.dependents, function(wire, child)
-			parts[#parts + 1] = pyQuote(wire) .. ': ' .. pyQuote(child.ident)
-		end)
-		return '{' .. table.concat(parts, ', ') .. '}'
-	end
-	table.map(depOrderSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		outbuf:append('json_' .. node.ident .. '._children = '
 			.. childrenDict(node) .. '\n')
 	end)
 	return outbuf:str()
 ]
 
-class json_[@lua return schema.root](_jsonelement):
+class json_[@lua return __SCHEMA_NAME__](_jsonelement):
     def __init__(self):
         _jsonelement.__init__(self)
 
@@ -267,10 +248,6 @@ class json_[@lua return schema.root](_jsonelement):
             self._content.append(element)
 
 [@lua -- the document root's own child map, assigned after its class is defined
-	local parts = {}
-	table.map(schema.types[schema.root].dependents, function(wire, child)
-		parts[#parts + 1] = pyQuote(wire) .. ': ' .. pyQuote(child.ident)
-	end)
-	return 'json_' .. schema.root .. '._children = {'
-		.. table.concat(parts, ', ') .. '}\n'
+	return 'json_' .. __SCHEMA_NAME__ .. '._children = '
+		.. childrenDict(schema_document()) .. '\n'
 ]

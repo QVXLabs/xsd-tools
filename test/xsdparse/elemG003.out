@@ -8,6 +8,7 @@ myElem = {
 			content = {
 				string = {
 					attributes = {}
+					builtin = true
 					maxOccurs = 1
 					content = {}
 					minOccurs = 1

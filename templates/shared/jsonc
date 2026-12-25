@@ -1,0 +1,100 @@
+[@lua -- Model setup shared by the json-c targets and their test drivers.
+
+	-- Sets the globals those templates read. `keywords`: identifiers to keep
+	-- clear of; `typeInfo`: XSD type -> target type; `listKind`: the `.type`
+	-- tag of a list type in `typeInfo`; `unmarshal` (bindings only): how the
+	-- target spells jsonc_unmarshalChild's call and array loop.
+	local style
+	function jsonc_setup(keywords, typeInfo, listKind, unmarshal)
+		style = unmarshal
+		schema_assignIdents(keywords)
+		docType = schema_document()
+		rootIdent = docType.ident
+		elmTypes = schema_types()
+		schemaName = schema_baseName()
+		uniqueCTypes, uniqueLists, uniqueNonLists =
+			schema_targetTypes(typeInfo, listKind)
+	end
+
+	-- eid_ seeds the children's parentId; an otherwise empty struct keeps it
+	-- as a filler. Binding and driver must agree on which structs have it.
+	function jsonc_hasEid(node)
+		return schema_hasChildren(node)
+			or not (next(schema_attrs(node)) or schema_text(node))
+	end
+
+	-- statements delivering the child of `edge` found in json object `pJson`
+	function jsonc_unmarshalChild(edge, pJson, parentId, indent)
+		local function call(pElm)
+			return style.call:format(edge.type.ident, pElm, parentId)
+		end
+		local lines = {'if (json_object_object_get_ex('..pJson..', "'..edge.name..'", &pField)) {\n'}
+		if schema_isArray(edge) then
+			-- a repeated child arrives as an array; a lone object is tolerated
+			lines[#lines + 1] = '\tif (json_object_is_type(pField, json_type_array)) {\n'
+			lines[#lines + 1] = '\t\t'..style.loop[1]..'\n'
+			lines[#lines + 1] = '\t\t'..style.loop[2]..'\n'
+			lines[#lines + 1] = '\t\t\t'..call('json_object_array_get_idx(pField, ndx)')
+			lines[#lines + 1] = '\t} else {\n'
+			lines[#lines + 1] = '\t\t'..call('pField')
+			lines[#lines + 1] = '\t}\n'
+		else
+			lines[#lines + 1] = '\t'..call('pField')
+		end
+		lines[#lines + 1] = '}\n'
+		return indent..table.concat(lines, indent)
+	end
+
+	-- Driver statements marshalling one sample of every element, depth first,
+	-- from the document scope `ret0`.
+	function jsonc_testMarshalCalls()
+		local out, seqId = stringBuffer:new(), 0
+		local function marshalChildren(parentVar, node)
+			schema_eachChildCapped(node, function(edge)
+				local child = edge.type
+				local call = parentVar..'.marshal_'..child.ident
+					..'(&mrshllr, &'..child.ident..'Tst, '..parentVar..'.pSelf);\n'
+				if schema_hasChildren(child) then
+					seqId = seqId + 1
+					local v = 'ret'..seqId
+					out:append('\tjson_marshal_'..child.ident..' '..v..' = '..call)
+					marshalChildren(v, child)
+				else
+					out:append('\t'..call)
+				end
+			end)
+		end
+		marshalChildren('ret0', docType)
+		return out:str()
+	end
+
+	-- A repeated child (maxOccurs > 1) serializes as a JSON array so every
+	-- sibling survives the round trip. That is the parent's choice, so a type
+	-- has one marshal function per form its parents use.
+	local function form(edge)
+		return schema_isArray(edge) and '_arr_' or '_'
+	end
+
+	-- name of the marshal function a parent uses for the child of `edge`
+	function jsonc_marshalFn(edge)
+		return 'marshal_'..edge.type.ident..form(edge)
+	end
+
+	-- fn(type, suffix, isArray) for every marshal function, in a fixed order
+	function jsonc_eachMarshalFn(fn)
+		local used = {}
+		local function note(node)
+			table.map(schema_children(node), function(_, edge)
+				used[edge.type] = used[edge.type] or {}
+				used[edge.type][form(edge)] = true
+			end)
+		end
+		note(docType)
+		table.map(elmTypes, function(_, node) note(node) end)
+		table.map(elmTypes, function(_, node)
+			table.map({'_', '_arr_'}, function(_, suffix)
+				if used[node][suffix] then fn(node, suffix, suffix == '_arr_') end
+			end)
+		end)
+	end
+]

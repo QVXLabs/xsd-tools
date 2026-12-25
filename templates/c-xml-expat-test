@@ -1,7 +1,4 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
-][@lua --include any shared 'helper' templates
+[@lua --include any shared 'helper' templates
 	return include 'shared/schemaEx'
 ][@lua --include facet helpers
 	include 'shared/facets'
@@ -10,22 +7,9 @@
 ][@lua --generate helper globals
 	-- the identifier assignment of the c-xml-expat template
 	include 'c-xml-expat-sax/idents'
-	uniqueXSDTypes = schema.uniqueTypes()
-	-- map xsd types to unique c-types
-	uniqueCTypes = {}
-	table.map(uniqueXSDTypes, function(_, v)
-		local ctype = c_type_info[v]
-		-- complex/element type names have no scalar binding; skip them
-		if not ctype then return end
-		uniqueCTypes[ctype] = ctype
-		if 'c_list' == ctype.type then
-			local baseType = ctype.baseType()
-			uniqueCTypes[baseType] = baseType
-		end
-	end)
-	typeSansRoot = table.filter(schema.types, function(k,v) return v.name ~= schema.root and v or nil end)
-][@lua -- create friendly root schema name
-	schemaName = schema.types[schema.root].name:gsub("_xsd$", "")
+	uniqueCTypes, uniqueLists = schema_targetTypes(c_type_info, 'c_list')
+	typeSansRoot = schema_types()
+	schemaName = schema_baseName()
 ]
 #include <stdio.h>
 #include <string.h>
@@ -36,16 +20,10 @@
 [@lua -- output test data
 	local outbuf = stringBuffer:new()
 	-- find all list types so that they can be declared in C as two stages
-	local listTypes = table.filter(uniqueCTypes, function(_,v) return 'c_list' == v.type and v or nil end)
-	-- generate a reverse mapping from list 1st stage declarations to list type
+	-- declare the first stage of each: its values, named list<n>
 	local listTypeVarMap = {}
-	local ndx = 1
-	table.map(listTypes, function(_,v)
+	table.map(uniqueLists, function(ndx, v)
 		listTypeVarMap[v] = 'list'..ndx
-		ndx = ndx + 1
-	end)
-	-- output declaration of the first stage for lists ie list values
-	table.map(listTypes, function(_,v)
 		outbuf:append(v.test.subDef(listTypeVarMap[v]))
 	end)
 	-- a test value of a type; a list takes its first stage declaration
@@ -57,7 +35,7 @@
 	-- unset, marshalling does not read it
 	table.map(typeSansRoot, function(_, node)
 		local valTbl = {}
-		table.map(node.attributes, function(_, attr)
+		table.map(schema_attrs(node), function(_, attr)
 			local m = c_attrMember(attr)
 			local value = testValue(m.ctype, attr.facets)
 			-- an optional scalar is held by pointer: give it a value to point at
@@ -70,10 +48,11 @@
 			end
 			table.insert(valTbl, m.var('.')..' = '..value)
 		end)
-		if next(node.content) then
-			local c_type = c_narrowCType(node.content.type, node.content.facets)
+		local text = schema_text(node)
+		if text then
+			local c_type = c_narrowCType(text.type, text.facets)
 			table.insert(valTbl, c_type.buildVar('.', 'Content')..' = '
-				..testValue(c_type, node.content.facets))
+				..testValue(c_type, text.facets))
 		end
 		outbuf:append(table.concat({
 			"static const ", cns, "_", node.ident, " ", node.ident, "Tst = {",
@@ -104,13 +83,12 @@ static void* reallocCb(struct [@lua return cns]_marshaller* pMarshaller, void* p
 [@lua -- output unmarshal functions
 	local outbuf = stringBuffer:new()
 	-- the scopes an element may be delivered in, as a condition on `parent`
-	local scopes = {}
-	table.map(schema.types, function(_, parent)
-		table.map(parent.dependents, function(_, child)
-			scopes[child] = scopes[child] or {}
-			table.insert(scopes[child], 'parent == '..CNS..'_ELMID_'..parent.ident)
+	local function scopes(node)
+		local conds = table.filter(schema_parents(node), function(_, parent)
+			return 'parent == '..CNS..'_ELMID_'..parent.ident
 		end)
-	end)
+		return #conds > 0 and conds or {'0'}
+	end
 	table.map(typeSansRoot, function(_, node)
 		outbuf:append(table.concat({
 			"static void unmarshal_", node.ident, "(struct ", cns, "_marshaller* pMarshaller, const ", cns, "_", node.ident, "* pObj, ", cns, "_ElementId parent) {\n",
@@ -119,17 +97,18 @@ static void* reallocCb(struct [@lua return cns]_marshaller* pMarshaller, void* p
 			"\t(void)pObj;\n",
 			"\t++unmarshalled;\n",
 			"\tassert(pObj->eid_ == ", CNS, "_ELMID_", node.ident, ");\n",
-			"\tassert(", table.concat(scopes[node] or {'0'}, ' || '), ");\n",
+			"\tassert(", table.concat(scopes(node), ' || '), ");\n",
 		}))
-		table.map(node.attributes, function(_, attr)
+		table.map(schema_attrs(node), function(_, attr)
 			local m = c_attrMember(attr)
 			if m.byPtr then
 				outbuf:append('\tassert('..m.ptr('pObj->')..');\n')
 			end
 			outbuf:append(m.ctype.test.assert(m.value('pObj->'), m.value(node.ident..'Tst.')))
 		end)
-		if next(node.content) then
-			local c_type = c_narrowCType(node.content.type, node.content.facets)
+		local text = schema_text(node)
+		if text then
+			local c_type = c_narrowCType(text.type, text.facets)
 			outbuf:append(c_type.test.assert(c_type.buildVar('pObj->', 'Content'), c_type.buildVar(node.ident..'Tst.', 'Content')))
 		end
 		outbuf:append("}\n")
@@ -151,32 +130,25 @@ int main(void) {
 	};
 [@lua --output one round trip per document (global element)
 	local outbuf = stringBuffer:new()
-	local root = schema.types[schema.root]
+	local root = schema_document()
 	-- Drive the fluent marshaller depth-first. A recursive type is its own
 	-- ancestor; cap re-entry at twice per active path so the self/mutual
 	-- recursion edge is exercised while the synthesised document stays finite.
 	local seqId = 0
-	local onPath = {}
 	-- marshal calls emitted: each must come back through an unmarshal callback
 	marshalCalls = 0
 	local function marshalChild(parentVar, child)
 		local call = parentVar..'->marshal_'..child.ident
 			..'(&mrshllr, &'..child.ident..'Tst);\n'
-		if not next(child.dependents) then
-			marshalCalls = marshalCalls + 1
+		marshalCalls = marshalCalls + 1
+		if not schema_hasChildren(child) then
 			outbuf:append('\t\t'..call)
 			return
 		end
-		if (onPath[child.ident] or 0) >= 2 then return end
-		onPath[child.ident] = (onPath[child.ident] or 0) + 1
-		marshalCalls = marshalCalls + 1
 		seqId = seqId + 1
 		local v = 'ret'..seqId
 		outbuf:append('\t\tconst '..cns..'_marshal_'..child.ident..'* '..v..' = '..call)
-		table.map(child.dependents, function(_, grandchild)
-			marshalChild(v, grandchild)
-		end)
-		onPath[child.ident] = onPath[child.ident] - 1
+		schema_eachChildCapped(child, function(edge) marshalChild(v, edge.type) end)
 	end
 	local function roundTrip(marshalStmts)
 		outbuf:append('\t{\n\t\t/* test marshalling */\n')
@@ -189,15 +161,15 @@ int main(void) {
 			'\t\treallocCb(&mrshllr, output.pBuf_, 0);\n\t}\n',
 		}))
 	end
-	if not next(root.dependents) then
+	if not schema_hasChildren(root) then
 		roundTrip(function() outbuf:append('\t\t'..cns..'_marshal(&mrshllr);\n') end)
 	end
-	table.map(root.dependents, function(_, docRoot)
+	table.map(schema_children(root), function(_, edge)
 		roundTrip(function()
 			-- the entry returns the document's callback struct
 			outbuf:append('\t\tconst '..cns..'_marshal_document* ret0 = '
 				..cns..'_marshal(&mrshllr);\n')
-			marshalChild('ret0', docRoot)
+			marshalChild('ret0', edge.type)
 		end)
 	end)
 	return outbuf:str()

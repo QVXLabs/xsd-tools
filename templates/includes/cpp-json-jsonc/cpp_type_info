@@ -139,7 +139,7 @@
 		return facets_narrowType(cpp_type_info[xsdType], facets, cpp_narrowMap, cpp_intTypes)
 	end
 
-	-- Reserved C++ identifiers passed to c_safeNames so wire names that collide
+	-- Reserved C++ identifiers passed to schema_assignIdents so wire names that collide
 	-- with a keyword or a bookkeeping class member (eid_/Content) get a safe
 	-- .ident. Seeded here since the class layout is target-specific.
 	cpp_keywords = {}

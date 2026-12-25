@@ -1,4 +1,4 @@
-[@lua -- XML-namespace helpers shared by the expat targets.
+[@lua -- XML-namespace helpers shared by the XML targets.
 
 	-- Prefix per namespace URI in `uris` (a set). The XSD's own prefixes are not
 	-- in the model, so synthesize stable ones: a single URI takes `single`,
@@ -28,12 +28,12 @@
 		return a.qualified and a.namespace or nil
 	end
 
-	-- Every namespace URI used by the normalized model (shared/trnsfrm_old)
+	-- Every namespace URI used by a list of element types (shared/schemaEx)
 	function xmlns_uris(types)
 		local uris = {}
 		table.map(types, function(_, node)
 			if node.namespace then uris[node.namespace] = true end
-			table.map(node.attributes, function(_, a)
+			table.map(schema_attrs(node), function(_, a)
 				local ns = xmlns_attrNS(a)
 				if ns then uris[ns] = true end
 			end)
@@ -44,6 +44,24 @@
 	-- Name as marshalled: `prefix:local` in a namespace, else `local`
 	function xmlns_qname(map, ns, name)
 		return ns and (map[ns]..':'..name) or name
+	end
+
+	-- What a target needs to write the names of `types`: `prefix` per URI, the
+	-- sorted `uris`, the document-root `decls`, and the marshalled name of an
+	-- element type (`elm`) or attribute (`attr`).
+	function xmlns_names(types, single)
+		local prefix, uris = xmlns_prefixes(xmlns_uris(types), single)
+		return {
+			prefix = prefix,
+			uris = uris,
+			decls = xmlns_decls(prefix, uris),
+			elm = function(node)
+				return xmlns_qname(prefix, node.namespace, node.name)
+			end,
+			attr = function(a)
+				return xmlns_qname(prefix, xmlns_attrNS(a), a.name)
+			end,
+		}
 	end
 
 	-- Name as a namespace-aware expat parser (separator ':') reports it

@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!-- A mixed-content type whose child element is named `string`: the element
+     and the mixed text must both survive, and so must the attribute. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="para">
+    <xs:complexType mixed="true">
+      <xs:sequence>
+        <xs:element name="string" type="xs:int" minOccurs="0"/>
+        <xs:element name="note" type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+      <xs:attribute name="lang" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

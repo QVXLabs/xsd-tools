@@ -1,14 +1,13 @@
 [@lua
    -- helper functions
-   local function isSimpleType(element) 
-      if element.content and element.attributes then
-         return ((next(element.attributes) or next(element.content)) == nil)
-      elseif element.fields then
-         for k, _ in pairs(element.fields) do
-            if k ~= '$' then return false end
-         end
-         return true
+   -- a builtin type, or (once folded into fields) an element that is only text
+   local function isSimpleType(element)
+      if element.builtin then return true end
+      if not (element.fields and element.fields['$']) then return false end
+      for k, _ in pairs(element.fields) do
+         if k ~= '$' then return false end
       end
+      return true
    end
 
    local function isListType(typeName)
@@ -44,6 +43,20 @@
       end
    end
 
+   -- Class name of an element: valid in Java, capitalized, and clear of the
+   -- classes the generated code itself names.
+   local javaTaken = {}
+   for name in ([[ArrayList BigDecimal BigInteger Boolean Byte Character Class
+         Double Exception Float Integer Iterator JSONArray JSONArrayAdapter
+         JSONException JSONObject JSONObjectAdapter List Long Marshalable Math
+         Number Object Override Short String System]]):gmatch('%S+') do
+      javaTaken[name] = true
+   end
+   function javaClassName(name)
+      local class = makeJavaSafeName(name):gsub("^%l", string.upper)
+      return javaTaken[class] and class..'_' or class
+   end
+
    -- assigns content field names (seperates element names from types)
    local function assignContentFieldNames(XSDTree)
       local typeTbl = {}
@@ -73,6 +86,8 @@
       end
       local function _getType(className, typedef, nCalls)
          nCalls = nCalls or 2
+         -- a builtin keeps its name; only element classes are told apart
+         if typedef.builtin then return className, typedef end
          if typeTbl[className] then
             if _cmpType(typeTbl[className], typedef) then
                return className, typedef
@@ -97,6 +112,10 @@
                   outElem.content[name] = {}
                   outElem.content[name][className] = {}
                   _traverse(typedef, outElem.content[name][className])
+               end
+               -- a child element named `string` takes the mixed text's key
+               if element.mixed and not outElem.content['$'] then
+                  outElem.content['$'] = { string = { builtin = true } }
                end
             else
                outElem[field] = value
@@ -220,20 +239,16 @@
                         if not isSimpleType(typedef) then
                             if isListType(className) then
                                 local listType       = className:match("list%((.+)%)")
-                                local fixedListType  = makeJavaSafeName(listType)
-                                local upcasedListType= fixedListType:gsub("^%l", string.upper)
-                                local upcasedType    = 'list('..upcasedListType..')'
+                                local upcasedType    = 'list('..javaClassName(listType)..')'
                                 outElem.fields[jsonTag][upcasedType] = typedef
                                 _traverse(typedef, outElem.fields[jsonTag][upcasedType])
                             else
-                                local fixedType   = makeJavaSafeName(className)
-                                local upcasedType = fixedType:gsub("^%l", string.upper)
+                                local upcasedType = javaClassName(className)
                                 outElem.fields[jsonTag][upcasedType] = typedef
                                 _traverse(typedef, outElem.fields[jsonTag][upcasedType])
                             end
                         elseif isRootElement(XSDTree, typedef) then
-                            local simpleType     = makeJavaSafeName(className)
-                            local upcasedType    = simpleType:gsub("^%l", string.upper)
+                            local upcasedType    = javaClassName(className)
                             outElem.fields[jsonTag][upcasedType] = typedef
                             _traverse(typedef, outElem.fields[jsonTag][upcasedType])
                         else

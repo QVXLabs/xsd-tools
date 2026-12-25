@@ -37,6 +37,41 @@ All notable changes to xsd-tools are documented here. The format is based on
   string compare (see the aliasing note in each target's page).
 - An element named `document`/`Document` (or another name the binding uses
   itself) gets a `_1` suffix in `c-xml-expat` and `cpp-xml-expat`.
+- **Breaking — namespaces in `python-sax`, `java-xml-stax` and `ts-xml`** (wire
+  format, for schemas with a `targetNamespace`): every namespace gets a prefix
+  declared on the document-root start tag (one namespace keeps `ns` / `tns`,
+  several take `ns1`..`nsN`); an unqualified local element is written bare, in
+  no namespace, and no default `xmlns` is emitted. Elements and attributes are
+  matched on namespace URI + local name, per parent, so a name in the wrong
+  namespace is rejected and the input's own prefixes do not matter. Documents
+  written by an older binding for such a schema may not parse.
+- **Breaking — `ts-xml` API:** `localName()` returns the local name (it
+  returned `tns:record` for a qualified element; `namespaceURI()` gives the
+  namespace); `Factory.create()` is keyed by class name rather than wire tag;
+  `readAttributes()` receives namespaced attributes as `{uri}local`. Class
+  names are de-collided case-insensitively, because file names mirror them.
+- **Breaking — `java-xml-stax` API:** `Factory.create(String localName)` is
+  removed (each element resolves its own children; the overridable
+  `create<Type>()` methods and the `Document` API are unchanged), as is the
+  `marshalNamespaces` hook; attribute fields are `private`; a document root
+  the schema does not declare throws `XMLStreamException`.
+- **Breaking — member order:** every target now emits attributes and child
+  elements in wire-name order (it used to follow Lua's hash order), which can
+  reorder struct fields, constructor parameters and generated declarations.
+- **Breaking — templates read the schema model directly.** The pre-2014
+  compatibility layer (`shared/trnsfrm_old`) is gone; `shared/schemaEx` now
+  offers pure accessors over the raw `schema` tree (`schema_types()`,
+  `schema_children()`, `schema_attrs()`, `schema_text()` …) in place of
+  `schema.types`, `dependents`, `c_safeNames()` and friends. Custom templates
+  built on the old shape need porting.
+- **Breaking — schema model:** a builtin type table carries `builtin = true`,
+  and a mixed-content type carries `mixed = true` and keeps its attributes.
+- Of two same-named element types that differ, which one keeps the bare name
+  and which gets the numeric suffix (`item` / `item1`) can swap.
+
+### Removed
+- The `main` template, which dumped the compatibility layer's model; `test`
+  dumps the real one.
 
 ### Added
 - **`-cnamespace <ns>`** on `c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`
@@ -72,6 +107,35 @@ All notable changes to xsd-tools are documented here. The format is based on
     strings, uninitialized-slot free (`c-xml-expat` lists).
   - Python `xs:list`/base64/hex attribute `SyntaxError`s; Java `gYearMonth`,
     unbounded `xs:boolean`, and a child-element `NullPointerException`.
+- **Schema model, all targets:**
+  - An empty complex child (`<marker/>`) was read as its parent's text type:
+    the element was dropped, or generation failed with `attempt to index a nil
+    value`. In `c-xml-expat-dom` and `java-json.org` the same happened when the
+    element was named like a builtin type (`<date/>`).
+  - Same-named elements that differ only in a child's `minOccurs`/`maxOccurs`,
+    or in an attribute's `use`/`default`/`fixed`, were merged into one type.
+  - `c-json-jsonc` / `cpp-json-jsonc`: whether a child is a JSON array is now
+    decided per parent; a single child no longer becomes an array because the
+    same type repeats under another parent.
+  - Attributes on a mixed-content type are no longer dropped, and a mixed type
+    with a child element named `string` keeps its text.
+  - Recursive types reached under different ancestors are no longer merged.
+  - A recursive reference resolved to the nearest enclosing element of its
+    name, which is the wrong one when a local element of the same name sits
+    between the reference and the element it loops back to. The model now
+    carries `typerefSkip` (the number of nearer same-named elements to pass
+    over, omitted when 0) and every target honours it. In `java-json.org` a
+    type recursing into itself under a same-named outer element pointed at
+    the outer class.
+  - Elements nested 20 or more deep overran the Lua stack while the model was
+    built (heap corruption or a crash); the stack now grows with the nesting.
+  - `python-sax`, `java-xml-stax`, `ts-xml`: an element's namespace and form
+    were looked up by bare name, so same-named elements shared one; the second
+    of two same-named types was unreachable when parsing (`java-xml-stax`,
+    `ts-xml`); `java-xml-stax` emitted a `duplicate case label` for them.
+  - `c-xml-expat-dom`: a nested recursive element (`<tree><tree/></tree>`) is
+    now parsed instead of rejected, up to 64 levels beyond the schema's own
+    depth; an element named `list` no longer breaks generation.
 - **expat targets (`c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`):**
   - `c-xml-expat` declared the namespaces on only one global element; every
     global element can now be the document root.
@@ -90,7 +154,10 @@ All notable changes to xsd-tools are documented here. The format is based on
 - **CLI/templates:** template lookup and `--list` require a regular file (a
   `./test` directory no longer shadows a template; subdirectories are not
   listed); `~/.xsdtools/templates` resolves; the `test`/`main` dumps no longer
-  crash on boolean fields or recursion.
+  crash on boolean fields or recursion; `c-json-jsonc` / `cpp-json-jsonc`
+  output no longer varies from run to run (the type helpers are emitted in
+  XSD-name order); the engine's `table.filter` is linear and no longer fails
+  past about 8000 results.
 
 ## [0.2.1] - 2026-06-30
 

@@ -24,15 +24,19 @@ function table:map(func)
 end
 
 function table:merge(t)
-	local ret = {unpack(self)}
+	local ret = {}
+	for i = 1, #self do ret[i] = self[i] end
 	table.map(t, (function(k,v)table.insert(ret,v)end))
 	return ret
 end
 
 function table:filter(func)
-	local ret = {}
+	local ret, n = {}, 0
 	for k, v in pairs(self) do
-		ret = table.merge(ret, { func(k,v) })
+		for _, r in pairs({ func(k,v) }) do
+			n = n + 1
+			ret[n] = r
+		end
 	end
 	return ret
 end

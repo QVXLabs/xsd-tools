@@ -26,10 +26,7 @@
 			typeOnly[name:sub(#cns + 2)] = true
 		end
 	end)
-	schema = schema.c_safeNames(keywords, typeOnly)
-	-- the synthetic schema root is the document scope
-	schema.types[schema.root].ident = 'document'
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx)
-	schema.canonicalizeDeps()
+	schema_assignIdents(keywords, typeOnly)
+	-- the synthetic document is the document scope
+	schema_document().ident = 'document'
 ]

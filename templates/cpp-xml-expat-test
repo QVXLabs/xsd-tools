@@ -1,6 +1,4 @@
-[@lua --include and transform old format
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
+[@lua --include any shared 'helper' templates
 	include 'shared/schemaEx'
 	include 'shared/facets'
 	include 'cpp-xml-expat-sax/cpp_type_info'
@@ -12,11 +10,8 @@
 	end
 ][@lua -- the identifier assignment of the cpp-xml-expat template
 	include 'cpp-xml-expat-sax/idents'
-	rootNode = schema.types[schema.root]
-	schemaName = rootNode.name:gsub("_xsd$", "")
+	schemaName = schema_baseName()
 	ns = '::'..cns..'::'
-	-- every element once
-	elements = uniqueElements(schema.sortDependencies())
 ][@lua -- one sample object per element, and the data its pointers refer to
 	local data, objects, contents = stringBuffer:new(), stringBuffer:new(),
 		stringBuffer:new()
@@ -125,14 +120,14 @@
 ][@lua -- the checks of each unmarshal hook
 	local out = stringBuffer:new()
 	usedSame = {}
-	-- the elements a hook may name as `parent`
-	local parents = {}
-	table.map(schema.types, function(_, parent)
-		table.map(parent.dependents, function(_, child)
-			parents[child.ident] = parents[child.ident] or {}
-			parents[child.ident][ns..'ELMID_'..parent.ident..' == parent'] = true
+	-- the elements a hook may name as `parent`, as a condition
+	local function parentCond(node)
+		local conds = table.filter(schema_parents(node), function(_, parent)
+			return ns..'ELMID_'..parent.ident..' == parent'
 		end)
-	end)
+		table.sort(conds)
+		return #conds > 0 and table.concat(conds, ' || ') or 'false'
+	end
 	-- condition that field f of `obj` equals that of the sample
 	local function sameField(node, f, present)
 		local got, want = 'obj->'..f.mem, node.var..'.'..f.mem
@@ -157,8 +152,7 @@
 		local function check(cond, what)
 			out:append('\t\tcheck('..cond..', '..cppStr(name..': '..what)..');\n')
 		end
-		check(table.concat(sortedKeys(parents[name] or {['false'] = true}), ' || '),
-			'parent')
+		check(parentCond(node), 'parent')
 		table.map(nodeAttrs(node), function(_, f)
 			check(sameField(node, f, node.present[f]), f.name)
 		end)
@@ -168,30 +162,22 @@
 	hooks = out:str()
 ][@lua -- one round trip per document (global element)
 	local out = stringBuffer:new()
-	-- Marshal depth-first through the scopes. A recursive type is its own
-	-- ancestor; cap re-entry at twice per active path so the recursion edge is
-	-- exercised while the document stays finite.
-	local seq, onPath = 0, {}
+	-- marshal depth-first through the scopes
+	local seq = 0
 	-- marshal calls emitted: each must come back through a hook
 	marshalCalls = 0
 	local function marshalChild(scopeVar, child)
 		local call = scopeVar..'.marshal_'..child.ident..'('..child.var..');\n'
+		marshalCalls = marshalCalls + 1
 		if not child.scope then
-			marshalCalls = marshalCalls + 1
 			out:append('\t\t'..call)
 			return
 		end
-		if (onPath[child.ident] or 0) >= 2 then return end
-		onPath[child.ident] = (onPath[child.ident] or 0) + 1
-		marshalCalls = marshalCalls + 1
 		seq = seq + 1
 		local v = 's'..seq
 		out:append('\t\tconst '..ns..'Marshaller::'..child.scope..' '..v..' = '
 			..call)
-		table.map(children(child), function(_, grandchild)
-			marshalChild(v, grandchild)
-		end)
-		onPath[child.ident] = onPath[child.ident] - 1
+		schema_eachChildCapped(child, function(edge) marshalChild(v, edge.type) end)
 	end
 	table.map(children(rootNode), function(_, docRoot)
 		out:append('\t{\n\t\t'..ns..'Marshaller m(&factory);\n'

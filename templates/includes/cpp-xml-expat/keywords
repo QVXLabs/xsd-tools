@@ -1,5 +1,5 @@
 [@lua -- Reserved identifiers of the cpp-xml-expat target, passed to
-	-- c_safeNames() by the binding and its -test driver so their idents agree.
+	-- schema_assignIdents() by the binding and its -test driver so their idents agree.
 	--   CPP_KEYWORDS          kept clear of element and attribute identifiers
 	--   CPP_TYPE_NAMES        kept clear of element identifiers only
 	--   CPP_MARSHALLER_NAMES  members of Marshaller a scope class can't be named

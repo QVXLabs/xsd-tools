@@ -19,16 +19,29 @@ function attrIterator(tbl)
    return nxtAttrib, tbl, nil
 end
 
+-- recursive reference (a `typeref` node) -> the enclosing element it names;
+-- filled by structNamePass
+typerefTarget = {}
+
+-- a builtin (leaf) type, as the model marks it
 function isSimpleType(typedef)
-   return (not next(typedef.attributes) and not next(typedef.content))
+   return typedef.builtin == true
+end
+
+-- Text content of an element as name, typedef; nil when it takes none. A
+-- child element named `string` takes the mixed text's content key.
+local mixedText = { builtin = true, struct = 'string', attributes = {}, content = {} }
+function getSimpleTypeContent(typedef)
+   local name, text = table.find(typedef.content,
+                                 function(elmName, elmTypedef)
+                                    return isSimpleType(elmTypedef)
+                                 end)
+   if not name and typedef.mixed then return 'string', mixedText end
+   return name, text
 end
 
 function isMixedType(typedef)
-   return (not isSimpleType(typedef)) and 
-          (nil ~= table.find(typedef.content, 
-                             function(elmName, elmTypedef)
-                                return isSimpleType(elmTypedef)
-                             end))
+   return nil ~= getSimpleTypeContent(typedef)
 end
 
 function schemaNameStripped()
