@@ -40,18 +40,28 @@ xsdb python-sax examples/library.xsd     # generated Python, straight to stdout
 It ships ten output targets covering C / C++ / Python / Java / TypeScript, all
 round-trip tested:
 
-| Target template      | Language   | Format   | Library          | Guide |
-|----------------------|------------|----------|------------------|-------|
-| `c-xml-expat`        | C          | XML      | expat            | [docs](docs/templates/c-xml-expat.md) |
-| `c-xml-expat-dom`    | C          | XML (DOM)| expat            | [docs](docs/templates/c-xml-expat-dom.md) |
-| `c-json-jsonc`       | C          | JSON     | json-c           | [docs](docs/templates/c-json-jsonc.md) |
-| `cpp-xml-expat`      | C++11      | XML      | expat            | [docs](docs/templates/cpp-xml-expat.md) |
-| `cpp-json-jsonc`     | C++11      | JSON     | json-c           | [docs](docs/templates/cpp-json-jsonc.md) |
-| `python-sax`         | Python     | XML      | stdlib `xml.sax` | [docs](docs/templates/python-sax.md) |
-| `python-json`         | Python     | JSON     | stdlib `json`    | [docs](docs/templates/python-json.md) |
-| `java-json.org`      | Java       | JSON     | org.json         | [docs](docs/templates/java-json.md) |
-| `java-xml-stax`      | Java       | XML      | JDK StAX         | [docs](docs/templates/java-xml-stax.md) |
-| `ts-xml`                | TypeScript | XML      | fast-xml-parser  | [docs](docs/templates/ts-xml.md) |
+| Target template   | Language   | Format | Model | Library          | Guide |
+|-------------------|------------|--------|-------|------------------|-------|
+| `c-xml-expat`     | C          | XML    | SAX   | expat            | [docs](docs/templates/c-xml-expat.md) |
+| `c-xml-expat-dom` | C          | XML    | DOM   | expat            | [docs](docs/templates/c-xml-expat-dom.md) |
+| `c-json-jsonc`    | C          | JSON   | SAX   | json-c           | [docs](docs/templates/c-json-jsonc.md) |
+| `cpp-xml-expat`   | C++11      | XML    | SAX   | expat            | [docs](docs/templates/cpp-xml-expat.md) |
+| `cpp-json-jsonc`  | C++11      | JSON   | SAX   | json-c           | [docs](docs/templates/cpp-json-jsonc.md) |
+| `python-sax`      | Python     | XML    | DOM   | stdlib `xml.sax` | [docs](docs/templates/python-sax.md) |
+| `python-json`     | Python     | JSON   | DOM   | stdlib `json`    | [docs](docs/templates/python-json.md) |
+| `java-json.org`   | Java       | JSON   | DOM   | org.json         | [docs](docs/templates/java-json.md) |
+| `java-xml-stax`   | Java       | XML    | DOM   | JDK StAX         | [docs](docs/templates/java-xml-stax.md) |
+| `ts-xml`          | TypeScript | XML    | DOM   | fast-xml-parser  | [docs](docs/templates/ts-xml.md) |
+
+**Model** is how unmarshalling hands the data to your code:
+
+  * **SAX** — event-driven. Each element is passed to your callback as it is
+    parsed and is valid only for that call; no document tree is kept. The two
+    json-c targets deliver elements this way too, after json-c has parsed the
+    buffer.
+  * **DOM** — unmarshalling returns the whole document as a tree of generated
+    objects that you traverse, modify, and marshal again. `python-sax` is named
+    for the parser it uses; what it gives you is a tree.
 
 Per-target guides (generate command, toolchain, generated API, examples) live
 under [`docs/templates/`](docs/templates/).
