@@ -25,7 +25,7 @@ public class RunTest {
 	end)
 	outbuf:append("\n")
 	-- Facet-aware test value: prefer a facet-satisfying sample so the value
-	-- passes the emitted validation; fall back to the type's random gen.
+	-- fits a narrowed field; fall back to the type's random gen.
 	local function sampleFor(ti, facets)
 		if facets then
 			local s = (ti.jtype == "Integer" or ti.jtype == "Long")

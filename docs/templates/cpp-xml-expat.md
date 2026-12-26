@@ -103,7 +103,6 @@ public:
   which the unmarshaller calls with the complete text; elements without text
   content do not have it. An element whose content is a string, binary or
   list owns the parsed copy and is therefore not copyable.
-- An element with facets has `virtual bool validate() const`.
 - An element whose name the binding needs for itself (`Element`, `Factory`,
   `document`, a C++ keyword, …) gets a numeric suffix: `Element_1`.
 
@@ -193,13 +192,12 @@ and is ready for a new document afterwards. `error()` and `errorMessage()`
 | `ERR_MALFORMED` | not well-formed XML, or the document ended early |
 | `ERR_UNEXPECTED_ELEMENT` | an element the schema does not allow at that point |
 | `ERR_STRAY_TEXT` | non-whitespace text in an element without text content |
-| `ERR_FACET` | a value violates a range/length/enumeration facet |
 | `ERR_NO_MEMORY` | the factory returned NULL |
 | `ERR_EXCEPTION` | a hook or a `create_<name>` threw (see below) |
 
 Unknown attributes are ignored. A missing `required` attribute is not an
 error: it reads as zero, `false`, or `""`. Text that does not parse as a
-number reads as zero. Pattern facets are not checked. Hooks already delivered
+number reads as zero. Restriction facets are not checked. Hooks already delivered
 before an error stay delivered.
 
 **Dispatch.** An element is matched on the `sdbm` hash of its full name
@@ -374,8 +372,8 @@ The API was redesigned; 0.2.x code needs to be ported.
   absent). Elements have no default constructor when they have attributes;
   the constructor takes the attributes in name order.
 - **Errors.** Nothing throws. Check the result of `unmarshal` and
-  `Marshaller::error()`. A facet violation is `ERR_FACET`, not a
-  `std::runtime_error`; unparsable numbers read as zero instead of throwing.
+  `Marshaller::error()`. Facets are no longer checked (0.2.x threw a
+  `std::runtime_error`); unparsable numbers read as zero instead of throwing.
 - **Stricter input.** Elements are accepted only in the namespace and under
   the parent the schema gives them; an unexpected element or stray text fails
   the document instead of being skipped.

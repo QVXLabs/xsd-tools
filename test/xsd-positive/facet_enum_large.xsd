@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
-<!-- A string enumeration with >8 values on a non-root element, so cpp-xml-expat
-     emits the sdbm hash-switch validation path (small enums keep the == chain). -->
+<!-- A string enumeration with >8 values on a non-root element; no check is
+     emitted for it. -->
 <schema>
 	<element name="catalog">
 		<complexType>

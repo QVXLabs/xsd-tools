@@ -164,12 +164,9 @@ unless two names in the schema share a hash. So:
 content makes the unmarshaller withhold that element's callback. Its children
 were delivered at their own end tags and are unaffected.
 
-**Facet validation.** When an element's content or an attribute carries facets
-(range / length / enum), a `validate_<name>_` function is emitted and invoked in
-`prsElmRec_invoke_` before your callback. **On an invalid value it prints
-`<name>: facet validation failed` to stderr and `abort()`s** — there is no
-soft-error path. An absent optional attribute is not checked. Pattern facets
-are not checked.
+**Facets.** Restriction facets are not checked. A known integer range only
+narrows the member's type (`1..5` → `uint8_t`); a value outside the range is
+handed to your callback like any other.
 
 **Namespaces.** A schema without a `targetNamespace` emits and accepts
 unprefixed names only. Otherwise every namespace the binding uses — the
@@ -237,8 +234,6 @@ You must supply `m.realloc` (and may supply `m.pFactory_`): it allocates when
   attributes/content are heap-copied.
 - Marshalling closes tags lazily — you must call `xml_marshal_flush(m, 1)` at
   document end to emit the final closing tags.
-- Facet violations **abort the process**; do not feed untrusted input expecting
-  graceful failure.
 - **SAX vs DOM:** pick **c-xml-expat** when you want low memory / streaming and
   are happy to handle elements via callbacks as they close. Pick
   [c-xml-expat-dom](c-xml-expat-dom.md) when you want the whole document as an

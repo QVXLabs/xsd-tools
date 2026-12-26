@@ -80,7 +80,7 @@ typedef std::string json_buffer;
 	end)
 	return outbuf:str()
 ]
-[@lua -- element classes: typed members default-initialized + member validate()
+[@lua -- element classes: typed members default-initialized
 	local outbuf = stringBuffer:new()
 	table.map(elmTypes, function(k, node)
 		-- emit the element/type annotation (#4) above its class
@@ -100,7 +100,6 @@ typedef std::string json_buffer;
 		if text then
 			outbuf:append('\t'..cpp_narrowType(text.type, text.facets).cpp_type.statement("Content"))
 		end
-		outbuf:append('\tbool validate() const;\n')
 		outbuf:append('\tvirtual ~json_'..node.ident..'() {}\n')
 		outbuf:append('};\n\n')
 	end)
@@ -200,31 +199,6 @@ namespace {
 	end)
 	return hasParent and 'uint32_t gtlssIdCnt = 1;\n' or ''
 ]
-[@lua -- SDBMHash_ is only referenced by string-enum facet validation; emit it
-	-- only when some restricted string member carries an enumeration.
-	local needHash = false
-	local function scan(field)
-		if field and field.facets and field.facets.enumeration then
-			local t = cpp_narrowType(field.type, field.facets)
-			if t == ctype_char_p then needHash = true end
-		end
-	end
-	table.map(elmTypes, function(_, node)
-		scan(schema_text(node))
-		table.map(schema_attrs(node), function(_, a) scan(a) end)
-	end)
-	if not needHash then return '' end
-	return table.concat({
-		'/* Codegen pairs sdbm_hash(literal) with this seed-0 runtime hash so enum\n',
-		'   validation can switch on the hash instead of a strcmp chain. */\n',
-		'uint32_t SDBMHash_(uint32_t hash, const char* pName) {\n',
-		'\tfor (; *pName; ++pName)\n',
-		'\t\thash = *pName + (hash << 6) + (hash << 16) - hash;\n',
-		'\treturn hash;\n',
-		'}\n',
-	})
-]
-
 [@lua --output base type marshal helper definitions
 	local outbuf = stringBuffer:new()
 	table.map(uniqueNonLists, function(_, xsdtype)
@@ -356,94 +330,6 @@ static const Factory& defaultFactory_() {
 	return f;
 }
 
-[@lua -- output facet-validation members (D2): per element with restricted
-	-- content/attributes, json_<name>::validate() throws std::runtime_error on a
-	-- violation and returns true otherwise. Pattern facets (P3) are not enforced.
-	local outbuf = stringBuffer:new()
-	-- Emit checks for one expression `expr` of cpp type `ctype` against `facets`.
-	local function cppChecks(expr, ctype, facets)
-		local out = stringBuffer:new()
-		local isStr = (ctype == ctype_char_p)
-		local function fail()
-			out:append('\t\tthrow std::runtime_error("facet violation");\n')
-		end
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' and not isStr then
-				local parts = {}
-				if c.lo then parts[#parts + 1] = '(' .. expr .. ') >= ' .. c.lo end
-				if c.hi then parts[#parts + 1] = '(' .. expr .. ') <= ' .. c.hi end
-				out:append('\tif (!(' .. table.concat(parts, ' && ') .. '))\n')
-				fail()
-			elseif c.kind == 'length' and isStr then
-				local n = '(' .. expr .. ').size()'
-				local parts = {}
-				if c.exact then parts[#parts + 1] = n .. ' == ' .. c.exact end
-				if c.min then parts[#parts + 1] = n .. ' >= ' .. c.min end
-				if c.max then parts[#parts + 1] = n .. ' <= ' .. c.max end
-				out:append('\tif (!(' .. table.concat(parts, ' && ') .. '))\n')
-				fail()
-			elseif c.kind == 'enum' and not isStr then
-				-- numeric enum: compare the parsed value directly
-				local conds = {}
-				table.map(c.values, function(_, v)
-					conds[#conds + 1] = '(' .. expr .. ') == ' .. v
-				end)
-				out:append('\tif (!(' .. table.concat(conds, ' || ') .. '))\n')
-				fail()
-			elseif c.kind == 'enum' then
-				-- string enum: switch on the seed-0 sdbm hash of the value.
-				-- Group values by hash; a collision-free group emits a bare
-				-- case, a colliding group strcmp-confirms before accepting.
-				local byHash, order = sdbm_group(c.values)
-				out:append('\tswitch (SDBMHash_(0, (' .. expr .. ').c_str())) {\n')
-				table.map(order, function(_, h)
-					local vs = byHash[h]
-					if #vs == 1 then
-						out:append('\tcase ' .. h .. 'u: break;\n')
-					else
-						-- hash collision: confirm the exact literal
-						local ors = {}
-						table.map(vs, function(_, v)
-							ors[#ors + 1] = '(' .. expr .. ') == "' .. cEscape(v) .. '"'
-						end)
-						out:append('\tcase ' .. h .. 'u:\n')
-						out:append('\t\tif (' .. table.concat(ors, ' || ') .. ') break;\n')
-						out:append('\t\tthrow std::runtime_error("facet violation");\n')
-					end
-				end)
-				out:append('\tdefault: throw std::runtime_error("facet violation");\n')
-				out:append('\t}\n')
-			end
-		end)
-		return out:str()
-	end
-	-- which elements carry facet restrictions
-	local function nodeFacets(node)
-		local emitted = {}
-		local text = schema_text(node)
-		if text and text.facets then
-			local ct = cpp_narrowType(text.type, text.facets)
-			emitted[#emitted + 1] =
-				cppChecks(ct.buildVar('', 'Content'), ct, text.facets)
-		end
-		table.map(schema_attrs(node), function(_, attr)
-			if attr.facets then
-				local at = cpp_narrowType(attr.type, attr.facets)
-				emitted[#emitted + 1] =
-					cppChecks(at.buildVar('', attr.ident), at, attr.facets)
-			end
-		end)
-		local body = table.concat(emitted)
-		return (#body > 0) and body or nil
-	end
-	table.map(elmTypes, function(_, node)
-		outbuf:append('bool json_'..node.ident..'::validate() const {\n')
-		local body = nodeFacets(node)
-		if body then outbuf:append(body) end
-		outbuf:append('\treturn true;\n}\n\n')
-	end)
-	return outbuf:str()
-]
 namespace {
 
 [@lua -- forward-declare per-element unmarshalElm helpers
@@ -498,11 +384,8 @@ namespace {
 		table.map(schema_children(node), function(_, edge)
 			outbuf:append(jsonc_unmarshalChild(edge, 'pJson', 'pObj->eid_', '\t'))
 		end)
-		-- validate (D2) gates only the notify; the object is freed by pObjOwner
-		-- on scope exit regardless.
-		outbuf:append('\tif (pObj->validate()) {\n')
-		outbuf:append('\t\tif (marshaller.unmarshal_'..node.ident..') marshaller.unmarshal_'..node.ident..'(&marshaller, pObj, parentId);\n')
-		outbuf:append('\t}\n')
+		-- the object is freed by pObjOwner on scope exit
+		outbuf:append('\tif (marshaller.unmarshal_'..node.ident..') marshaller.unmarshal_'..node.ident..'(&marshaller, pObj, parentId);\n')
 		outbuf:append('}\n\n')
 	end)
 	return outbuf:str()

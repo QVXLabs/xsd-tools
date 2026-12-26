@@ -73,6 +73,12 @@ All notable changes to xsd-tools are documented here. The format is based on
 ### Removed
 - The `main` template, which dumped the compatibility layer's model; `test`
   dumps the real one.
+- **Breaking — runtime facet checks, in every target.** Generated
+  unmarshallers no longer check range, length or enumeration facets, so a
+  value outside them is delivered instead of rejected. The
+  `validate_<name>_()` functions, the `validate()` methods and hooks, and
+  `cpp-xml-expat`'s `ERR_FACET` are gone. Facets still narrow integer field
+  types. Validate untrusted documents before unmarshalling them.
 
 ### Added
 - **`-cnamespace <ns>`** on `c-xml-expat`, `c-xml-expat-dom`, `cpp-xml-expat`

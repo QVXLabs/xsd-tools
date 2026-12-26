@@ -36,8 +36,7 @@ Per schema, the header declares:
 - **Element classes** — one `class json_<name>` per complex type. Members are
   value types (`std::string`, fixed-width ints, `std::vector<...>` for lists,
   `std::vector<uint8_t>` for binary), default-initialized in-class. Each class
-  has `bool validate() const` and a `virtual ~json_<name>()` so subtypes
-  destroy correctly. Scalar content lands in a `Content_` member; attributes
+  has a `virtual ~json_<name>()` so subtypes destroy correctly. Scalar content lands in a `Content_` member; attributes
   become `<attrName>_` members.
 - **`class Factory`** — one overridable
   `virtual std::unique_ptr<json_<name>> create_<name>() const` per element.
@@ -63,13 +62,9 @@ Per schema, the header declares:
 Build and parse go through json-c calls: `json_object_new_object`,
 `json_object_object_add`, `json_object_object_get_ex`, `json_object_get_*`.
 
-**Facet validate()** — `validate()` enforces facets recorded on the schema and
-**throws `std::runtime_error("facet violation")`** on a breach (returning
-`true` otherwise). Numeric ranges become `>=`/`<=` checks, string lengths use
-`.size()`, numeric enumerations compare directly, and string enumerations
-switch on a seed-0 SDBM hash (with a strcmp fallback for hash collisions).
-During unmarshalling `validate()` gates the callback; pattern facets are not
-enforced.
+**Facets** — restriction facets are not checked. A known integer range only
+narrows the member's type; a value outside the range reaches your callback
+like any other.
 
 **base64 / hex / list** — `base64Binary` and `hexBinary` map to
 `std::vector<uint8_t>`; base64 routes through libb64, hex is encoded inline. A
@@ -105,7 +100,6 @@ public:
     int64_t     attrib2Optional_ = 0;
     std::string attrib1Required_;
     std::string attrib1Optional_;
-    bool validate() const;
     virtual ~json_foo() {}
 };
 
@@ -141,7 +135,7 @@ Unmarshal drive (parse, receive via callbacks):
 ```cpp
 json_marshaller m;
 m.unmarshal_foo = [](json_marshaller*, const json_foo* p, uint32_t parent) {
-    use(p->attrib1Required_);          // p->validate() already passed
+    use(p->attrib1Required_);
 };
 json_unmarshal(m, out, /*isDocEnd=*/true);
 ```

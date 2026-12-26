@@ -866,93 +866,6 @@ prsElmRec_destory_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marsh
 	}
 }
 
-[@lua -- output facet validators (D2): range/length/enum, no-op when nil
-	-- A field is numeric if its C type name is an (u)intN_t/float/double.
-	local function isNumeric(c_type)
-		local n = c_type.c_type.name()
-		return n:match('int%d+_t$') ~= nil
-			or n == 'float' or n == 'double' or n == 'long double'
-	end
-	-- Emit checks reading `expr` (the unmarshalled field) for one facet set.
-	local function cChecks(c_type, expr, facets)
-		local out = stringBuffer:new()
-		-- fail unless all `oks` hold (joined by `op`); drops nil entries
-		local function guard(op, oks)
-			local kept = {}
-			table.map(oks, function(_, v) if v then kept[#kept+1] = v end end)
-			if #kept > 0 then
-				out:append('\tif (!('..table.concat(kept, op)..')) return 1;\n')
-			end
-		end
-		local len = '(int)strlen('..expr..')'
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' then
-				guard(' && ', {c.lo and expr..' >= '..c.lo,
-					c.hi and expr..' <= '..c.hi})
-			elseif c.kind == 'length' then
-				guard(' && ', {c.exact and len..' == '..c.exact,
-					c.min and len..' >= '..c.min, c.max and len..' <= '..c.max})
-			elseif c.kind == 'enum' then
-				if isNumeric(c_type) then
-					-- numeric enum: compare the parsed value, not its string
-					local ors = {}
-					table.map(c.values, function(_, v) ors[#ors+1] = expr..' == '..v end)
-					guard(' || ', ors)
-				else
-					-- string enum over untrusted content: an O(1) sdbm pre-
-					-- filter then a strcmp confirm, so a hash collision cannot
-					-- smuggle a disallowed value past. A confirmed match breaks
-					-- (valid); every other path returns 1 (invalid).
-					local keys = byHashAsc(c.values)
-					local groups, order = sdbm_group(keys)
-					out:append('\tswitch (SDBMHash_(0, '..expr..')) {\n')
-					table.map(order, function(_, h)
-						out:append('\tcase '..h..'u:\n')
-						local ors = {}
-						table.map(groups[h], function(_, v)
-							ors[#ors+1] = '0 == strcmp('..expr..', "'..cStrEsc(v)..'")'
-						end)
-						out:append('\t\tif ('..table.concat(ors, ' || ')
-							..') break;\n')
-						out:append('\t\treturn 1;\n')
-					end)
-					out:append('\tdefault: return 1;\n\t}\n')
-				end
-			end
-		end)
-		return out:str()
-	end
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		local body = stringBuffer:new()
-		local text = schema_text(node)
-		if text and text.facets then
-			local ct = c_narrowCType(text.type, text.facets)
-			body:append(cChecks(ct, ct.buildVar('pObj->', 'Content'),
-				text.facets))
-		end
-		table.map(schema_attrs(node), function(_, attr)
-			if attr.facets then
-				local m = c_attrMember(attr)
-				local checks = cChecks(m.ctype, m.value('pObj->'), attr.facets)
-				-- an absent attribute has no value to check
-				if m.ptr and #checks > 0 then
-					checks = '\tif ('..m.ptr('pObj->')..') {\n'
-						..checks:gsub('\t([^\n]+\n)', '\t\t%1')..'\t}\n'
-				end
-				body:append(checks)
-			end
-		end)
-		if 0 == #body:str() then return end
-		node._hasValidator = true
-		outbuf:append(table.concat({
-			'static int\nvalidate_', node.ident,
-			'_(const ', elmType(node), '* pObj) {\n',
-			body:str(), '\treturn 0;\n}\n\n',
-		}))
-	end)
-	return outbuf:str()
-]
 /* the element a record holds; the document scope when there is none */
 static [@lua return cns]_ElementId
 prsElmRec_id_(const [@lua return cns]_prsElmRec* pElmRec) {
@@ -988,16 +901,6 @@ prsElmRec_invoke_([@lua return cns]_prsElmRec* pElmRec, [@lua return cns]_marsha
 				'cstr_cstr_(&pElmRec->contentAccum_)',
 				contentType.buildVar('pElmRec->element_.'..node.ident..'_.',
 					'Content')), '\t\t\t'))
-		end
-		-- facet validation (D2): abort on an invalid value
-		if node._hasValidator then
-			outbuf:append(table.concat({
-				'\t\t\tif (validate_', node.ident,
-				'_(&pElmRec->element_.', node.ident, '_)) {\n',
-				'\t\t\t\tfprintf(stderr, "', node.name,
-				': facet validation failed\\n");\n',
-				'\t\t\t\tabort();\n\t\t\t}\n',
-			}))
 		end
 		outbuf:append(table.concat({
 			'\t\t\tpMarshaller->unmarshal_', node.ident, '(pMarshaller, &pElmRec->element_.', node.ident, '_, parentId);\n',

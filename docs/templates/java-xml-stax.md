@@ -41,10 +41,10 @@ per complex type:
   `unmarshal(XMLStreamReader)` is the StAX pull loop: it hands each attribute
   to `readAttribute(ns, name, value)`; on `START_ELEMENT` it asks
   `createChild(ns, name)` for the child and recurses; `CHARACTERS`/`CDATA`
-  append to `_buf`; `END_ELEMENT` calls `readContent()` then `validate()`.
+  append to `_buf`; `END_ELEMENT` calls `readContent()`.
   Subclasses override only the hooks that differ (`localName`, `namespaceURI`,
   `marshalAttributes`/`readAttribute`, `createChild`,
-  `marshalContent`/`readContent`, `validate`).
+  `marshalContent`/`readContent`).
 - **`Factory.java`** — overridable factory. Has one `protected create<Type>()`
   per element type. Subclass and override a `create<Type>()` to inject a custom
   subtype into unmarshalling.
@@ -56,8 +56,8 @@ per complex type:
   `new Document(Factory)`.
 - **`<Type>.java`** — one per complex type. Private attribute fields, an
   optional `_text` content field, a constructor that applies attribute
-  defaults, getters/`set_*` setters, and the overridden marshal/unmarshal/
-  validate hooks.
+  defaults, getters/`set_*` setters, and the overridden marshal/unmarshal
+  hooks.
 
 ### Marshal / unmarshal
 
@@ -72,16 +72,10 @@ current type is skipped with its subtree; an unknown attribute is ignored.
 Numeric content/attributes parse with `Long.parseLong(... .trim())` (or the
 narrowed type's parser, below).
 
-### Facet validation
+### Facets
 
-When a content/attribute carries restriction facets, the type's `validate()`
-override runs after unmarshal. Each value's checks are scoped in their own block
-(local `_v`); a violation throws `IllegalArgumentException` (unlike the C target,
-which silently drops). `minInclusive`/`maxInclusive` → range check;
-`length`/`min`/`maxLength` → `String.valueOf(_v).length()` check;
-`enumeration` → numeric `_v == ...` comparisons for boxed-numeric types, or a
-shared static `HashSet<String>.contains(_v)` for strings. **Pattern facets are
-not enforced.**
+Restriction facets are not checked, on unmarshal or on marshal; an integer
+range only narrows the field type (below).
 
 ### Smallest-type narrowing
 
@@ -201,10 +195,8 @@ Element back = doc.unmarshal(xml);  // matched by {urn:example:phase0}record
   prefix bound to the right URI.
 - **Members follow wire-name order**: attributes, `create<Type>` cases and the
   driver's children are emitted sorted by XSD name.
-- **Pattern facets are not enforced**, and the `LuaProcessor` collapses
-  restrictions to their base, so only the facet kinds listed above validate.
-- **Facet violations throw `IllegalArgumentException`** from `validate()` on the
-  unmarshal path; marshalling does not validate.
+- **Facets are not enforced** — a value outside a range, length or
+  enumeration unmarshals like any other.
 - Adding a new output target is template-only — no C++ change. This target lives
   in `templates/java-xml-stax` plus the per-type subtemplates under
   `templates/includes/java-xml-stax/`.

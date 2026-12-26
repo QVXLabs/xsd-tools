@@ -2,7 +2,6 @@
 	return include 'shared/schemaEx'
 ][@lua -- include python json type info
 	include 'shared/doc'
-	include 'shared/facets'
 	include 'includes/python-json/python_type_info'
 ][@lua --assign python-safe idents (wire names stay verbatim)
 	pythonKeywords = {}
@@ -55,55 +54,6 @@ class _jsonelement:
 
 [@lua -- output class for each element
 	local outbuf = stringBuffer:new()
-	-- Module-level frozenset definitions for numeric enum membership.
-	local enumbuf = stringBuffer:new()
-	-- A field is numeric when its type maps to int/long/float; then `_v` is a
-	-- parsed number and enum membership compares numerically (no stringify).
-	local function pyNumeric(typeName)
-		local t = pyjson_type_info[typeName]
-		return t == pyjsontype_int or t == pyjsontype_long
-			or t == pyjsontype_float
-	end
-	-- Render facet checks (D2) on the local `_v` into a validate() body.
-	-- Pattern facets (P3) are not enforced yet. `prefix`/`typeName` scope the
-	-- numeric enum frozenset.
-	local function pyChecks(prefix, label, typeName, facets)
-		local out = stringBuffer:new()
-		-- emit a guard that raises unless the value-condition `cond` holds
-		local function guard(cond, msg)
-			out:append('        if _v is not None and not (' .. cond .. '):\n')
-			out:append('            raise ValueError("' .. label .. ': ' .. msg .. '")\n')
-		end
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' then
-				guard(c.lo and c.hi and (c.lo .. ' <= _v <= ' .. c.hi)
-					or c.lo and (c.lo .. ' <= _v') or ('_v <= ' .. c.hi),
-					'out of range')
-			elseif c.kind == 'length' then
-				local n, parts = 'len(str(_v))', {}
-				if c.exact then parts = {n .. ' == ' .. c.exact} end
-				if c.min then parts[#parts + 1] = n .. ' >= ' .. c.min end
-				if c.max then parts[#parts + 1] = n .. ' <= ' .. c.max end
-				guard(table.concat(parts, ' and '), 'bad length')
-			elseif c.kind == 'enum' then
-				if pyNumeric(typeName) then
-					local name = '_ENUM_' .. prefix .. '_' .. label
-					local vals = {}
-					table.map(c.values, function(_, v) vals[#vals + 1] = v end)
-					enumbuf:append(name .. ' = frozenset((' ..
-						table.concat(vals, ', ') .. ',))\n')
-					guard('_v in ' .. name, 'not permitted')
-				else
-					local vals = {}
-					table.map(c.values,
-						function(_, v) vals[#vals + 1] = pyQuote(v) end)
-					guard('str(_v) in (' .. table.concat(vals, ', ') .. ',)',
-						'not permitted')
-				end
-			end
-		end)
-		return out:str()
-	end
 	table.map(elmTypes, function(_, node)
 		local attrs, text = schema_attrs(node), schema_text(node)
 		outbuf:append('\n')
@@ -172,27 +122,6 @@ class _jsonelement:
 				"            self._content.append(element)\n"
 			}))
 		end
-		-- emit facet validation (D2) only when the element carries facets;
-		-- skip the empty validate() + call otherwise (T3).
-		local checks = stringBuffer:new()
-		if text and text.facets then
-			checks:append('        _v = self._content[0] if self._content else None\n')
-			checks:append(pyChecks(node.ident, 'content', text.type,
-				text.facets))
-		end
-		table.map(attrs, function(_, attr)
-			if attr.facets then
-				checks:append('        _v = self._' .. attr.ident .. '\n')
-				checks:append(pyChecks(node.ident, attr.ident, attr.type,
-					attr.facets))
-			end
-		end)
-		if #checks:str() > 0 then
-			outbuf:append('        self.validate()\n')
-			outbuf:append('\n    def validate(self):\n')
-			outbuf:append(checks:str())
-			outbuf:append('\n')
-		end
 		-- output 'getters' code for each attribute
 		table.map(attrs, function(_, attribute)
 			outbuf:append(table.concat({
@@ -211,7 +140,7 @@ class _jsonelement:
 		end)
 		outbuf:append('\n')
 	end)
-	return enumbuf:str() .. outbuf:str()
+	return outbuf:str()
 ]
 [@lua -- overridable factory registry keyed by code identifier, plus per-parent
 	-- wire-name -> child identifier maps (a wire name can name different types

@@ -42,7 +42,7 @@ type:
   and (when the schema uses binary lists) `getBase64`/`getHex` /
   `putBase64`/`putHex`.
 - **`<Type>.java`** — one per complex type. Private `_`-prefixed fields,
-  getters/`set*` setters, a `marshal()`, a `validate()`, and three constructors:
+  getters/`set*` setters, a `marshal()`, and three constructors:
   a default one, `T(JSONObject)`, and `T(JSONObjectAdapter)` (the latter does
   the real unmarshal).
 
@@ -50,7 +50,7 @@ type:
 
 - **Unmarshal** is the `T(JSONObjectAdapter)` constructor: each field is read by
   key, optional fields guarded by `jObj.has(key)` (absent → declared default, or
-  `null`), then `validate()` runs at the end. Attributes are keyed with a `@`
+  `null`). Attributes are keyed with a `@`
   prefix (`@attrib1Required`); simple-content text uses the key `$`.
 - **Marshal** builds a fresh `JSONObjectAdapter` and `put`s each present field.
   Optional `String` fields are emitted only when non-null and non-empty;
@@ -59,18 +59,10 @@ type:
   `_item = new Item(jObj.getObject("item"))`, and marshalled via
   `_item.marshal()`. (There is no overridable factory layer in this target.)
 
-### Facet validation
+### Facets
 
-When a field carries restriction facets, `validate()` enforces them after
-unmarshal and throws `IllegalArgumentException` on violation:
-
-- `minInclusive`/`maxInclusive` → range check
-  (`if (_v != null && !(lo <= _v && _v <= hi)) throw ...`).
-- `length`/`minLength`/`maxLength` → string length check.
-- `enumeration` → a shared `private static final Set<String>` is emitted and
-  checked with `.contains(_v)` for strings.
-
-**Pattern facets are not enforced.** Marshalling does not validate.
+Restriction facets are not checked, on unmarshal or on marshal; an integer
+range only narrows the field type (below).
 
 ### Smallest-type narrowing
 
@@ -122,8 +114,7 @@ can throw `DecoderException`, so unmarshal constructors are declared
 xsdb --out-dir build java-json.org order.xsd
 ```
 
-`qty` narrows to `Byte` (range 1..100) and gets a range check; `item` becomes a
-nested `Item` class:
+`qty` narrows to `Byte` (range 1..100); `item` becomes a nested `Item` class:
 
 ```java
 public class Order implements Marshalable {
@@ -136,12 +127,6 @@ public class Order implements Marshalable {
 		else                  _qty = (byte) jObj.getInt("qty");
 		if (!jObj.has("item")) _item = null;
 		else                   _item = new Item(jObj.getObject("item"));
-		validate();
-	}
-
-	public void validate() {
-		if (_qty != null && !(1 <= _qty && _qty <= 100))
-			throw new IllegalArgumentException("qty: out of range");
 	}
 
 	public JSONObject marshal() throws JSONException {
@@ -161,7 +146,7 @@ Order o = new Order();
 o.setQty((byte) 5);
 
 JSONObject json = o.marshal();         // {"qty":5}
-Order back = new Order(json);          // re-validates qty range
+Order back = new Order(json);
 ```
 
 ## Notes
@@ -175,10 +160,8 @@ Order back = new Order(json);          // re-validates qty range
 - **The base64/hex decoders may throw `DecoderException`**, which propagates out
   of the unmarshal constructors (declared `throws JSONException,
   DecoderException`).
-- **Pattern facets are not enforced**, and the `LuaProcessor` collapses
-  restrictions to their base, so only the facet kinds listed above validate.
-- **Facet violations throw `IllegalArgumentException`** from `validate()` on the
-  unmarshal path; marshalling does not validate.
+- **Facets are not enforced** — a value outside a range, length or
+  enumeration unmarshals like any other.
 - **There is no factory/subtype-injection layer** in this target — nested types
   are constructed directly. (The `java-xml-stax` target is the one with an
   overridable `Factory`.)

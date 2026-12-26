@@ -43,15 +43,6 @@ generated API, marshal/unmarshal example).
 class xml_rating(_xmlelement):
 ```
 
-**Facets are enforced** in the generated unmarshaller, so invalid documents are
-rejected at parse time. `rating` (1..5) and `genre` (enumeration) in
-`python-sax`:
-
-```python
-raise ValueError("content: out of range")    # rating outside 1..5
-raise ValueError("content: not permitted")    # genre not in the enumeration
-```
-
 **Facet-bounded integers narrow to the smallest fitting type.** `rating`'s
 `1..5` range fits a byte, so `c-xml-expat` emits a `uint8_t` (not a 32-bit int):
 

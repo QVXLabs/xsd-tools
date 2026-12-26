@@ -59,10 +59,6 @@
 	function appendLit(s, ind)
 		return ind..'append_(STR_W_SZ('..cppStr(s)..'));\n'
 	end
-	-- re-indent a block of lines by `ind`
-	function indent(text, ind)
-		return (text:gsub('([^\n]+\n)', ind..'%1'))
-	end
 ][@lua -- field-level emitters
 	-- Helpers of the generated .cpp and the Marshaller per-type classes are
 	-- emitted only when called; `needs` lists what a helper itself calls.
@@ -195,104 +191,6 @@
 		end)
 		return out:str()
 	end
-][@lua -- facet validation: the body of <element>::validate()
-	-- a string enumeration of more values than this is matched by hash
-	local ENUM_HASH_MIN = 8
-	local function isNumber(f)
-		return f.shape == 'scalar' and (f.t.kind == 'int' or f.t.kind == 'float')
-	end
-	local function intLit(v)
-		return cppIntLiteral(('%.0f'):format(v), true)
-	end
-	-- Checks of field f read as `expr` (its item count as `count`): a list of
-	-- statements that return false on a violation. Patterns are not enforced.
-	local function fieldChecks(f, expr, count)
-		local out = {}
-		local function guard(op, oks)
-			if #oks > 0 then
-				out[#out + 1] = 'if (!('..table.concat(oks, op)..')) return false;\n'
-			end
-		end
-		table.map(facets_checks(f.facets), function(_, c)
-			local oks = {}
-			local function ok(text) oks[#oks + 1] = text end
-			if c.kind == 'range' and isNumber(f) and f.t.kind == 'int' then
-				-- a bound the type cannot exceed needs no check
-				local lo, hi = intLimits(f.t)
-				if c.lo and c.lo > lo then ok(expr..' >= '..intLit(c.lo)) end
-				if c.hi and c.hi < hi then ok(expr..' <= '..intLit(c.hi)) end
-				guard(' && ', oks)
-			elseif c.kind == 'range' and isNumber(f) then
-				local function bound(key, op)
-					local v = tonumber(f.facets[key])
-					if v then ok(expr..op..tostring(v)) end
-				end
-				bound('minInclusive', ' >= ')
-				bound('minExclusive', ' > ')
-				bound('maxInclusive', ' <= ')
-				bound('maxExclusive', ' < ')
-				guard(' && ', oks)
-			elseif c.kind == 'length' and f.shape ~= 'scalar' then
-				local len = f.shape == 'str' and 'std::strlen('..expr..')' or count
-				local function n(v) return ('%.0f'):format(v) end
-				if c.exact then ok(len..' == '..n(c.exact)) end
-				if c.min and c.min > 0 then ok(len..' >= '..n(c.min)) end
-				if c.max then ok(len..' <= '..n(c.max)) end
-				guard(' && ', oks)
-			elseif c.kind == 'enum' and isNumber(f) then
-				table.map(c.values, function(_, v)
-					local lit = f.t.kind == 'int' and cppIntLiteral(v, true)
-					if not lit or (not f.t.signed and lit:sub(1, 1) == '-') then
-						lit = use(f.t.parse)..'('..cppStr(v)..')'
-					end
-					ok(expr..' == '..lit)
-				end)
-				guard(' || ', oks)
-			elseif c.kind == 'enum' and f.shape == 'str' then
-				if #c.values <= ENUM_HASH_MIN then
-					table.map(c.values, function(_, v)
-						ok('!std::strcmp('..expr..', '..cppStr(v)..')')
-					end)
-					guard(' || ', oks)
-					return
-				end
-				-- hash, then confirm: a colliding value must not pass
-				local groups, order = sdbm_group(byHashAsc(c.values))
-				local sw = stringBuffer:new()
-				sw:append('switch (sdbmHash_('..expr..')) {\n')
-				table.map(order, function(_, h)
-					local ors = {}
-					table.map(groups[h], function(_, v)
-						ors[#ors + 1] = '!std::strcmp('..expr..', '..cppStr(v)..')'
-					end)
-					sw:append('case '..hashLit(h)..':\n')
-					sw:append('\tif ('..table.concat(ors, ' || ')..') break;\n')
-					sw:append('\treturn false;\n')
-				end)
-				sw:append('default:\n\treturn false;\n}\n')
-				out[#out + 1] = sw:str()
-			end
-		end)
-		return table.concat(out)
-	end
-	-- body of validate() for a node, '' when no facet is enforceable
-	function validateBody(node)
-		local out = stringBuffer:new()
-		local function add(f)
-			if not f or not f.facets then return end
-			local isPtr = f.byPtr or f.shape ~= 'scalar'
-			local checks = fieldChecks(f, (f.byPtr and '*' or '')..f.mem, f.cnt)
-			if checks == '' then return end
-			-- an absent value has nothing to check
-			if isPtr then
-				checks = 'if ('..f.mem..') {\n'..indent(checks, '\t')..'}\n'
-			end
-			out:append(indent(checks, '\t'))
-		end
-		table.map(nodeAttrs(node), function(_, f) add(f) end)
-		add(contentField(node))
-		return out:str()
-	end
 ][@lua -- element classes
 	H, S = {}, {}
 	local decls, defs = stringBuffer:new(), stringBuffer:new()
@@ -326,8 +224,6 @@
 		local name = node.ident
 		local content = contentField(node)
 		local owning = content and content.shape ~= 'scalar'
-		local validate = validateBody(node)
-		node.validates = validate ~= ''
 		local params, inits, members = {}, {}, stringBuffer:new()
 		table.map(nodeParams(node), function(_, p)
 			params[#params + 1] = p[1]..' '..p[2]
@@ -362,10 +258,6 @@
 			decls:append('\t/* Stores the text content; text[n] is its terminating NUL */\n'
 				..'\tvirtual void setContent(const Factory& factory, const char* text, std::size_t n);\n')
 		end
-		if node.validates then
-			decls:append('\t/* false when a value violates a facet of its type */\n'
-				..'\tvirtual bool validate() const;\n')
-		end
 		if owning then
 			decls:append('private:\n'
 				..'\t'..name..'(const '..name..'&) = delete;\n'
@@ -377,10 +269,6 @@
 		defs:append(name..'::~'..name..'() {'
 			..(owning and '\n\tElement::free_(owned_);\n' or '')..'}\n\n')
 		if content then defs:append(setContentFn(node, content)) end
-		if node.validates then
-			defs:append('bool '..name..'::validate() const {\n'..validate
-				..'\treturn true;\n}\n\n')
-		end
 	end)
 	H.elements, S.elements = decls:str(), defs:str()
 
@@ -519,7 +407,7 @@
 			..',\n\t\tfactory_->create_'..name..'('..table.concat(args, ', ')
 			..'));\n}\n\n')
 
-		-- end tag: content, facets, then the hook
+		-- end tag: content, then the hook
 		defs:append('void Unmarshaller::finish_'..name
 			..'_(Element& base, ElementId parent, const char*'
 			..(content and ' text' or '')..', std::size_t'
@@ -527,11 +415,6 @@
 			..'\t'..T..'& obj = static_cast< '..T..'&>(base);\n')
 		if content then
 			defs:append('\tobj.setContent(*factory_, text, n);\n')
-		end
-		if node.validates then
-			defs:append('\tif (!obj.validate()) {\n'
-				..'\t\tfail_(ERR_FACET, "facet violation in ", '
-				..cppStr(node.name)..');\n\t\treturn;\n\t}\n')
 		end
 		defs:append('\ton_'..name..'(&obj, parent);\n}\n\n')
 	end)
@@ -1010,7 +893,6 @@ enum Error {
 	ERR_MALFORMED,			/* not well-formed, or the document ended early */
 	ERR_UNEXPECTED_ELEMENT,	/* an element the schema does not allow there */
 	ERR_STRAY_TEXT,			/* text in an element that has no text content */
-	ERR_FACET,				/* a value violates a facet of its type */
 	ERR_NESTING,			/* marshalling on a scope that is closed */
 	ERR_NO_MEMORY,
 	ERR_EXCEPTION			/* a hook or a factory threw */

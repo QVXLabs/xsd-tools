@@ -171,75 +171,6 @@
 	  return raw
    end
 
-   -- Java numeric boxed types we can enum-compare without stringifying.
-   local _numericJavaType = {
-	  Byte = true, Short = true, Integer = true, Long = true,
-	  ['java.math.BigInteger'] = true,
-   }
-
-   -- Render facet checks (D2) on member `_var` into a validate() body. Range,
-   -- length and enum are enforced; pattern (P3) is not. No-op for nil facets.
-   -- `jType` is the member's Java typename; numeric enums compare numerically
-   -- (no allocation), string enums test a `static final Set` recorded in
-   -- `sets` (built once, not per call).
-   local function javaChecks(var, facets, jType, sets)
-	  local out = stringBuffer:new()
-	  -- guard that throws unless the value-condition `cond` holds
-	  local function guard(cond, msg)
-		 out:append(('\t\tif (_%s != null && !(%s))\n'):format(var, cond))
-		 out:append(('\t\t\tthrow new IllegalArgumentException("%s: %s");\n')
-			:format(var, msg))
-	  end
-	  -- BigInteger has no relational operators; compare via compareTo/equals.
-	  local isBig = (jType == 'java.math.BigInteger')
-	  local function bigLit(v) return 'new java.math.BigInteger("'..v..'")' end
-	  table.map(facets_checks(facets), function(_, c)
-		 if c.kind == 'range' then
-			local cond
-			if isBig then
-			   local lo = c.lo and ('_%s.compareTo(%s) >= 0')
-				  :format(var, bigLit(c.lo))
-			   local hi = c.hi and ('_%s.compareTo(%s) <= 0')
-				  :format(var, bigLit(c.hi))
-			   cond = (lo and hi and lo..' && '..hi) or lo or hi
-			else
-			   cond = c.lo and c.hi and
-				  ('%s <= _%s && _%s <= %s'):format(c.lo, var, var, c.hi)
-				  or c.lo and ('%s <= _%s'):format(c.lo, var)
-				  or ('_%s <= %s'):format(var, c.hi)
-			end
-			guard(cond, 'out of range')
-		 elseif c.kind == 'length' then
-			local n, parts = ('String.valueOf(_%s).length()'):format(var), {}
-			if c.exact then parts = {n .. ' == ' .. c.exact} end
-			if c.min then parts[#parts + 1] = n .. ' >= ' .. c.min end
-			if c.max then parts[#parts + 1] = n .. ' <= ' .. c.max end
-			guard(table.concat(parts, ' && '), 'bad length')
-		 elseif c.kind == 'enum' then
-			if _numericJavaType[jType] then
-			   local vals = {}
-			   table.map(c.values, function(_, v)
-				  vals[#vals + 1] = isBig
-					 and ('_%s.equals(%s)'):format(var, bigLit(v))
-					 or ('_%s == %s'):format(var, v)
-			   end)
-			   guard('(' .. table.concat(vals, ' || ') .. ')', 'not permitted')
-			else
-			   -- string enum: membership in a once-built static Set. Values are
-			   -- Java-escaped so quotes/backslashes yield legal source (#4).
-			   local setName = '_ENUM_' .. var
-			   local quoted = {}
-			   table.map(c.values, function(_, v)
-				  quoted[#quoted + 1] = javaStrLit(v)
-			   end)
-			   sets[setName] = table.concat(quoted, ', ')
-			   guard(('%s.contains(_%s)'):format(setName, var), 'not permitted')
-			end
-		 end
-	  end)
-	  return out:str()
-   end
-
    -- json output function
    local function objectOutput(typename, typedef)
 	  local str = stringBuffer:new()
@@ -329,33 +260,6 @@
 			end
 		 end
 	  end
-	  -- enforce facet validation (D2) at the end of unmarshalling
-	  str:append('\t\tvalidate();\n')
-	  str:append('\t}\n\n')
-	  -- generate validate() body from each field's facets; string-enum sets
-	  -- are accumulated and emitted once as static fields above validate()
-	  local sets = {}
-	  local checksBody = stringBuffer:new()
-	  for fieldName, fieldType, fieldTypedef in fieldIterator(typedef.fields) do
-		 if fieldTypedef.facets then
-			local jType
-			if isListType(fieldType) then
-			   jType = types[getListType(fieldType)].typename
-			else
-			   jType = effectiveType(fieldType, fieldTypedef).typename
-			end
-			checksBody:append(javaChecks(
-			   memberNames[fieldName], fieldTypedef.facets, jType, sets))
-		 end
-	  end
-	  for setName, vals in pairs(sets) do
-		 str:append(('\tprivate static final java.util.Set<String> %s =\n')
-			:format(setName))
-		 str:append(('\t\tnew java.util.HashSet<String>(java.util.Arrays.asList(%s));\n')
-			:format(vals))
-	  end
-	  str:append('\tpublic void validate() {\n')
-	  str:append(checksBody:str())
 	  str:append('\t}\n\n')
 	  -- generate 'set'ers
 	  for fieldName, fieldType, fieldTypedef in fieldIterator(typedef.fields) do

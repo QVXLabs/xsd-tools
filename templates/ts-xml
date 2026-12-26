@@ -1,6 +1,5 @@
 [@lua return include 'shared/schemaEx'
-][@lua include 'shared/facets'
-	include 'shared/doc'
+][@lua include 'shared/doc'
 	include 'shared/xmlns'
 	include 'includes/ts-xml/ts_type_info'
 ][@lua --ts-safe names (mirror java-xml-stax)
@@ -121,8 +120,6 @@ export abstract class Element {
 	/* Inline text content of a leaf element, or undefined for no text. */
 	protected marshalText(): string | undefined { return undefined; }
 	protected readText(_text: string): void {}
-	/* Throw on a facet violation (D contract). */
-	validate(): void {}
 
 	/* Marshalled tag: prefixed when the element is in a namespace. */
 	private tagName(): string {
@@ -197,7 +194,6 @@ export abstract class Element {
 		if (text.length > 0) {
 			this.readText(text);
 		}
-		this.validate();
 	}
 }
 
@@ -331,82 +327,6 @@ export * from "./Document";
 ]
 [@lua -- emit one <Type>.ts per complex type
 	local outbuf = stringBuffer:new()
-	-- Render facet checks (D2) over the local `v` into a validate() body.
-	-- Numeric ranges compare directly; string/list lengths use `.length`;
-	-- enums hit a module-level ReadonlySet. Pattern facets (P3) not enforced.
-	local numericTs = {number = true, bigint = true}
-	local function tsChecks(label, tsType, facets, statics)
-		local out = stringBuffer:new()
-		local function guard(cond, msg)
-			out:append("\t\t\tif (!(" .. cond .. "))\n")
-			out:append("\t\t\t\tthrow new Error(\"" .. label .. ": "
-				.. msg .. "\");\n")
-		end
-		-- bigint comparisons use BigInt("N") rather than an `N` literal: `n`
-		-- suffixes need target ES2020, while BigInt() only needs the
-		-- es2020.bigint lib the file already references. bigint bounds/enums
-		-- render from the RAW facet strings: a Lua number (double) rounds
-		-- integers >= 2^53, so numeric lo/hi would mis-render the bound.
-		local function numLit(n)
-			return tostring(n)
-		end
-		local function bigLit(s)
-			return "BigInt(" .. tsStr(tostring(s)) .. ")"
-		end
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' and tsType == "bigint" then
-				-- exclusive bounds use strict inequality, so no ±1 arithmetic
-				-- (which would need bignum) is applied to the raw string.
-				local conds = {}
-				if facets.minInclusive then
-					conds[#conds + 1] = bigLit(facets.minInclusive) .. " <= v"
-				end
-				if facets.minExclusive then
-					conds[#conds + 1] = bigLit(facets.minExclusive) .. " < v"
-				end
-				if facets.maxInclusive then
-					conds[#conds + 1] = "v <= " .. bigLit(facets.maxInclusive)
-				end
-				if facets.maxExclusive then
-					conds[#conds + 1] = "v < " .. bigLit(facets.maxExclusive)
-				end
-				if #conds > 0 then
-					guard(table.concat(conds, " && "), 'out of range')
-				end
-			elseif c.kind == 'range' and numericTs[tsType] then
-				local lo = c.lo and (numLit(c.lo) .. " <= v")
-				local hi = c.hi and ("v <= " .. numLit(c.hi))
-				guard(c.lo and c.hi and (numLit(c.lo) .. " <= v && v <= "
-					.. numLit(c.hi)) or lo or hi, 'out of range')
-			elseif c.kind == 'length' then
-				local n, parts = "String(v).length", {}
-				if c.exact then parts = {n .. " === " .. c.exact} end
-				if c.min then parts[#parts + 1] = n .. " >= " .. c.min end
-				if c.max then parts[#parts + 1] = n .. " <= " .. c.max end
-				guard(table.concat(parts, " && "), 'bad length')
-			elseif c.kind == 'enum' and tsType == "bigint" then
-				local vals = {}
-				table.map(c.values, function(_, v)
-					vals[#vals + 1] = "v === " .. bigLit(v) end)
-				guard(table.concat(vals, " || "), 'not permitted')
-			elseif c.kind == 'enum' and numericTs[tsType] then
-				local vals = {}
-				table.map(c.values, function(_, v)
-					vals[#vals + 1] = "v === " .. numLit(v) end)
-				guard(table.concat(vals, " || "), 'not permitted')
-			elseif c.kind == 'enum' then
-				local vals = {}
-				table.map(c.values,
-					function(_, v) vals[#vals + 1] = tsStr(v) end)
-				local set = "ENUM_" .. label
-				statics:append("const " .. set
-					.. ": ReadonlySet<string> = new Set([\n\t"
-					.. table.concat(vals, ", ") .. "]);\n")
-				guard(set .. ".has(v)", 'not permitted')
-			end
-		end)
-		return out:str()
-	end
 	table.map(elmTypes, function(_, node)
 		local attrs, text = schema_attrs(node), schema_text(node)
 		local hasContent = text ~= nil
@@ -423,32 +343,7 @@ export * from "./Document";
 			end
 		end)
 
-		-- Collect facet validation + module-level enum Sets first, so the
-		-- Sets can be hoisted above the class declaration (TS top-level decls).
-		local statics = stringBuffer:new()
-		local checks = stringBuffer:new()
-		local function emitChecks(tsType, expr, label, facets)
-			local body = tsChecks(label, tsType, facets, statics)
-			if #body == 0 then return end
-			checks:append("\t\t{\n")
-			checks:append("\t\t\tconst v = " .. expr .. ";\n")
-			checks:append("\t\t\tif (v !== undefined) {\n")
-			checks:append(body:gsub("\t\t\t", "\t\t\t\t"))
-			checks:append("\t\t\t}\n")
-			checks:append("\t\t}\n")
-		end
-		if hasContent and text.facets then
-			emitChecks(contentInfo.tsType, "this._text", 'content',
-				text.facets)
-		end
-		table.map(attrs, function(_, attr)
-			if attr.facets then
-				emitChecks(ts_type_info[attr.type].tsType,
-					"this._" .. attr.ident, attr.ident, attr.facets)
-			end
-		end)
-
-		-- file header + import + hoisted enum Sets + class declaration
+		-- file header + import + class declaration
 		outbuf:append(table.concat({
 			"\n/* FILE: ", tn, ".ts */\n",
 			"/* This file was generated by xsdb */\n",
@@ -457,10 +352,6 @@ export * from "./Document";
 			outbuf:append("/// <reference lib=\"es2020.bigint\" />\n")
 		end
 		outbuf:append("\nimport { Element } from \"./Element\";\n\n")
-		if #statics:str() > 0 then
-			outbuf:append(statics:str())
-			outbuf:append("\n")
-		end
 		outbuf:append(docComment(node.documentation, 'c', ''))
 		outbuf:append(table.concat({
 			"export class ", tn, " extends Element {\n",
@@ -547,13 +438,6 @@ export * from "./Document";
 				"\tprotected readText(text: string): void {\n",
 				"\t\tthis._text = ", contentInfo.fromText("text"), ";\n\t}\n\n",
 			}))
-		end
-
-		-- facet validation (D2): each value's checks scoped in its own block.
-		if #checks:str() > 0 then
-			outbuf:append("\tvalidate(): void {\n")
-			outbuf:append(checks:str())
-			outbuf:append("\t}\n")
 		end
 		outbuf:append("}\n")
 	end)

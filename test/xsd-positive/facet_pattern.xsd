@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- string pattern (5 digits) -> validate via regex (P3: Python/Java now, C later) -->
+<!-- string pattern (5 digits) -> accepted, not checked -->
 <schema>
 	<element name="zip" type="zipType" />
 	<simpleType name="zipType">

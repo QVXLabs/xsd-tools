@@ -29,7 +29,7 @@
 		['localName']=true, ['namespaceURI']=true, ['marshal']=true,
 		['marshalAttributes']=true, ['marshalContent']=true,
 		['readAttribute']=true, ['readContent']=true, ['createChild']=true,
-		['nsOrNull']=true, ['unmarshal']=true, ['validate']=true,
+		['nsOrNull']=true, ['unmarshal']=true,
 		-- framework class names this target emits (block same-name type idents)
 		['Element']=true, ['Factory']=true, ['Document']=true, ['Hex']=true,
 	}

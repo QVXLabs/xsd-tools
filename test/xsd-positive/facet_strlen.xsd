@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- string length bounds -> unmarshal must reject too-short / too-long values -->
+<!-- string length bounds -> shapes nothing; lengths are not checked -->
 <schema>
 	<element name="code" type="codeType" />
 	<simpleType name="codeType">

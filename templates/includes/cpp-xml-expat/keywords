@@ -48,7 +48,7 @@
 	reserve(CPP_TYPE_NAMES, [[
 		Element Factory Marshaller Unmarshaller Document document ElementId Error
 		Binary allocator Header_ FactoryScope_ Bytes_
-		ERR_NONE ERR_MALFORMED ERR_UNEXPECTED_ELEMENT ERR_STRAY_TEXT ERR_FACET
+		ERR_NONE ERR_MALFORMED ERR_UNEXPECTED_ELEMENT ERR_STRAY_TEXT
 		ERR_NESTING ERR_NO_MEMORY ERR_EXCEPTION
 	]])
 	CPP_TYPE_NAMES[cns] = true
