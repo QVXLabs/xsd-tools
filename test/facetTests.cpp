@@ -69,16 +69,17 @@ TEST(Facets, AttributeValidationEmitted) {
 }
 
 /* cpp-xml-expat enum validation: a large string enum (>8 values) uses the O(1)
- * sdbm hash-switch; a small enum keeps the cheap == chain. The validation switch
- * is distinguished from element/attribute dispatch by hashing a .c_str(). */
+ * sdbm hash-switch (each case confirmed by strcmp); a small enum keeps the cheap
+ * strcmp chain. */
 TEST(Facets, CppEnumHashSwitchForLargeEnum) {
 	const std::string out = gen("cpp-xml-expat", CORPUS + "facet_enum_large.xsd");
-	EXPECT_TRUE(has(out, "sdbmHash_(((*state_)).c_str())"));
+	EXPECT_TRUE(has(out, "switch (sdbmHash_(state_)) {"));
+	EXPECT_TRUE(has(out, "if (!std::strcmp(state_, \"alpha\")) break;"));
 }
 TEST(Facets, CppEnumChainForSmallEnum) {
 	const std::string out = gen("cpp-xml-expat", CORPUS + "facet_attr.xsd");
-	EXPECT_TRUE(has(out, "size_ == \"small\""));
-	EXPECT_FALSE(has(out, ".c_str())) {"));  // no enum-validation hash-switch
+	EXPECT_TRUE(has(out, "!std::strcmp(size_, \"small\") || "));
+	EXPECT_FALSE(has(out, "switch (sdbmHash_(size_))"));  // no hash-switch
 }
 
 /* Regression (bug C): a defaulted attribute (default="0") emits the default
@@ -148,36 +149,41 @@ TEST(Namespace, EmittedAcrossXmlTargets) {
 	EXPECT_FALSE(has(gen("c-xml-expat", CORPUS + "testA001.xsd"), "xmlns="));
 }
 
-/* Attribute storage: an optional attribute with no default/fixed becomes a
- * unique_ptr<T> (C++) so absent != present, and is marshalled only when set;
- * a required attribute stays a plain value. testA013's myAttr is optional. */
-TEST(Attr, CppOptionalIsUniquePtr) {
+/* Attribute storage: an optional attribute with no default/fixed is a pointer
+ * (C++) that is NULL when absent, and is marshalled only when set; a required
+ * attribute is always marshalled. testA013's myAttr is optional. */
+TEST(Attr, CppOptionalIsNullablePointer) {
 	const std::string out = gen("cpp-xml-expat", CORPUS + "testA013.xsd");
-	EXPECT_TRUE(has(out, "std::unique_ptr<std::string> myAttr_;"));
+	EXPECT_TRUE(has(out, "const char* myAttr_;"));
+	/* absent until the document carries it */
+	EXPECT_TRUE(has(out, "const char* v_myAttr = nullptr;"));
 	/* marshalled only when present -> absent optional round-trips as absent */
 	EXPECT_TRUE(has(out, "if (obj.myAttr_) {"));
 }
 
-/* A required attribute is a plain (always-present) const member, not a pointer. */
-TEST(Attr, CppRequiredIsPlainValue) {
+/* A required attribute is written unconditionally and is never NULL after a
+ * parse. */
+TEST(Attr, CppRequiredIsAlwaysPresent) {
 	const std::string out = gen("cpp-xml-expat", CORPUS + "facet_attr.xsd");
-	EXPECT_TRUE(has(out, "const std::string size_;"));
-	EXPECT_FALSE(has(out, "unique_ptr<std::string> size_"));
+	EXPECT_TRUE(has(out, "const char* size_;"));
+	EXPECT_TRUE(has(out, "const char* v_size = \"\";"));
+	EXPECT_FALSE(has(out, "if (obj.size_) {"));
 }
 
 /* Attribute dispatch routes through the sdbm hash, not a per-class
  * setAttribute string-compare chain. */
 TEST(Attr, CppDispatchUsesHashNotSetAttribute) {
 	const std::string out = gen("cpp-xml-expat", CORPUS + "facet_attr.xsd");
-	EXPECT_TRUE(has(out, "switch (sdbmHash_(local))"));
+	EXPECT_TRUE(has(out, "switch (sdbmHash_(a[0]))"));
 	EXPECT_FALSE(has(out, "setAttribute"));
+	EXPECT_FALSE(has(out, "strcmp(a[0]"));
 }
 
 /* A defaulted attribute (default="0") seeds its parse local with the codegen-
  * known literal, so an absent attribute is constructed with its default. */
 TEST(Attr, CppDefaultValueInitialized) {
 	const std::string out = gen("cpp-xml-expat", CORPUS + "testA015.xsd");
-	EXPECT_TRUE(has(out, "int32_t a_myAttr = 0;"));
+	EXPECT_TRUE(has(out, "int32_t v_myAttr = 0;"));
 }
 
 /* Bug: a ref= element's minOccurs/maxOccurs live on the referencing site
@@ -212,13 +218,14 @@ TEST(Bug, NumericFacetFullPrecision) {
 	EXPECT_TRUE(has(out, "minInclusive = 2.5"));
 }
 
-/* Java centralizes attribute unmarshalling in Element.unmarshal via a native
- * switch (compiler-lowered to hashCode dispatch); no per-class readAttributes,
- * and the field is package-private so the driver can assign it. */
-TEST(Attr, JavaDispatchCentralized) {
+/* Java unmarshals attributes per type: a native switch on the local name
+ * (compiler-lowered to hashCode dispatch) that also checks the namespace, so
+ * same-named types cannot collide and the field stays private. */
+TEST(Attr, JavaDispatchPerType) {
 	const std::string out = gen("java-xml-stax", CORPUS + "testA013.xsd");
-	EXPECT_TRUE(has(out, "switch (localName())"));
-	EXPECT_TRUE(has(out, "myAttr\": o._myAttr = av;"));
-	EXPECT_FALSE(has(out, "readAttributes"));
-	EXPECT_TRUE(has(out, "\tString _myAttr;"));
+	EXPECT_FALSE(has(out, "switch (localName())"));
+	EXPECT_TRUE(has(out, "void readAttribute(String ns, String an, String av)"));
+	EXPECT_TRUE(has(out, "switch (an) {"));
+	EXPECT_TRUE(has(out, "if (ns == null) _myAttr = av;"));
+	EXPECT_TRUE(has(out, "\tprivate String _myAttr;"));
 }

@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<!-- Elements nested 24 deep: more open tables than the default Lua stack
+     holds. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="e0"><xs:complexType><xs:sequence>
+    <xs:element name="e1" minOccurs="0"><xs:complexType><xs:sequence>
+      <xs:element name="e2" minOccurs="0"><xs:complexType><xs:sequence>
+        <xs:element name="e3" minOccurs="0"><xs:complexType><xs:sequence>
+          <xs:element name="e4" minOccurs="0"><xs:complexType><xs:sequence>
+            <xs:element name="e5" minOccurs="0"><xs:complexType><xs:sequence>
+              <xs:element name="e6" minOccurs="0"><xs:complexType><xs:sequence>
+                <xs:element name="e7" minOccurs="0"><xs:complexType><xs:sequence>
+                  <xs:element name="e8" minOccurs="0"><xs:complexType><xs:sequence>
+                    <xs:element name="e9" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="e10" minOccurs="0"><xs:complexType><xs:sequence>
+                        <xs:element name="e11" minOccurs="0"><xs:complexType><xs:sequence>
+                          <xs:element name="e12" minOccurs="0"><xs:complexType><xs:sequence>
+                            <xs:element name="e13" minOccurs="0"><xs:complexType><xs:sequence>
+                              <xs:element name="e14" minOccurs="0"><xs:complexType><xs:sequence>
+                                <xs:element name="e15" minOccurs="0"><xs:complexType><xs:sequence>
+                                  <xs:element name="e16" minOccurs="0"><xs:complexType><xs:sequence>
+                                    <xs:element name="e17" minOccurs="0"><xs:complexType><xs:sequence>
+                                      <xs:element name="e18" minOccurs="0"><xs:complexType><xs:sequence>
+                                        <xs:element name="e19" minOccurs="0"><xs:complexType><xs:sequence>
+                                          <xs:element name="e20" minOccurs="0"><xs:complexType><xs:sequence>
+                                            <xs:element name="e21" minOccurs="0"><xs:complexType><xs:sequence>
+                                              <xs:element name="e22" minOccurs="0"><xs:complexType><xs:sequence>
+                                                <xs:element name="e23" minOccurs="0"><xs:complexType><xs:sequence>
+                                                  <xs:element name="leaf" type="xs:string" minOccurs="0"/>
+                                                </xs:sequence></xs:complexType></xs:element>
+                                              </xs:sequence></xs:complexType></xs:element>
+                                            </xs:sequence></xs:complexType></xs:element>
+                                          </xs:sequence></xs:complexType></xs:element>
+                                        </xs:sequence></xs:complexType></xs:element>
+                                      </xs:sequence></xs:complexType></xs:element>
+                                    </xs:sequence></xs:complexType></xs:element>
+                                  </xs:sequence></xs:complexType></xs:element>
+                                </xs:sequence></xs:complexType></xs:element>
+                              </xs:sequence></xs:complexType></xs:element>
+                            </xs:sequence></xs:complexType></xs:element>
+                          </xs:sequence></xs:complexType></xs:element>
+                        </xs:sequence></xs:complexType></xs:element>
+                      </xs:sequence></xs:complexType></xs:element>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:sequence></xs:complexType></xs:element>
+              </xs:sequence></xs:complexType></xs:element>
+            </xs:sequence></xs:complexType></xs:element>
+          </xs:sequence></xs:complexType></xs:element>
+        </xs:sequence></xs:complexType></xs:element>
+      </xs:sequence></xs:complexType></xs:element>
+    </xs:sequence></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>

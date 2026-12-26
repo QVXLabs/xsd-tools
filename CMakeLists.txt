@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/Version.cmake)
 project(xsd-tools VERSION ${XSD_VERSION} LANGUAGES CXX C)
 
-# Some vendored deps (googletest 1.11, expat R_2_4_1) declare a pre-3.5
+# Some vendored deps (googletest 1.11, expat R_2_5_0) declare a pre-3.5
 # cmake_minimum_required, which CMake 4.x rejects. Treat such floors as 3.5.
 if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)

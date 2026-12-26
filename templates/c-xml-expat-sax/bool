@@ -3,14 +3,14 @@
 		type = 'c_type',
 		c_type = {
 			name = function() 
-				return 'xml_bool'
+				return cns..'_bool'
 			end,
 			definition = function() 
-				return "typedef uint8_t xml_bool;\n"
+				return 'typedef uint8_t '..cns..'_bool;\n'
 			end,
 			statement = function(varName) 
 				return table.concat({
-					'xml_bool\t', varName, '_;\n',
+					cns, '_bool\t', varName, '_;\n',
 				})
 			end,
 		},
@@ -39,7 +39,7 @@
 			unmarshal = {
 				definition = function()
 					return table.concat({
-						'void\nunmarshal_bool_(xml_marshaller* pMarshaller, const char* pContent, xml_bool* pObj) {\n',
+						CNS, '_NO_UNUSED_WARNING\nstatic void\nunmarshal_bool_(', cns, '_marshaller* pMarshaller, const char* pContent, ', cns, '_bool* pObj) {\n',
 						-- xs:boolean has a fixed whiteSpace="collapse" facet, so
 						-- trim surrounding XML whitespace before matching.
 						'\tconst char* s_ = pContent;\n',

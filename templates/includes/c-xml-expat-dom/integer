@@ -16,7 +16,7 @@ function integer:instanceOf()
 end
 
 function integer:typeName()
-   return ("xml_integer")
+   return cname("integer")
 end
 
 function integer:inlineScalar()

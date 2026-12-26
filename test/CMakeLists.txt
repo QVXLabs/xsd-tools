@@ -74,10 +74,12 @@ else()
     set(JSONC_INCLUDE_DIR_VAL "")
   endif()
   string(REPLACE ";" "|" JSONC_INCLUDE_DIR_VAL "${JSONC_INCLUDE_DIR_VAL}")
-  if(TARGET json-c::json-c)
-    set(JSONC_LINK_VAL "$<TARGET_FILE:json-c::json-c>")
-  elseif(json-c_LIBRARIES)
+  # Conan's json-c::json-c is an INTERFACE target (no TARGET_FILE), so its
+  # library list comes first.
+  if(json-c_LIBRARIES)
     string(REPLACE ";" " " JSONC_LINK_VAL "${json-c_LIBRARIES}")
+  elseif(TARGET json-c::json-c)
+    set(JSONC_LINK_VAL "$<TARGET_FILE:json-c::json-c>")
   else()
     set(JSONC_LINK_VAL "-ljson-c")
   endif()
@@ -181,8 +183,10 @@ else()
   add_executable(xsdb-test
     roundtrip_util.cpp
     generateTests.cpp
+    expatTargetsTests.cpp
     elementTests.cpp
     facetTests.cpp
+    modelBugTests.cpp
     parserTests.cpp
     resourceTests.cpp
     ${GENERATED_ROUNDTRIP_SOURCES})
@@ -195,6 +199,7 @@ target_compile_definitions(xsdb-test PRIVATE
   TEMPLATES_DIR="${TEMPLATES_DIR}"
   XSD_CORPUS_DIR="${CORPUS_DIR}"
   XSD_NEGATIVE_DIR="${NEGATIVE_DIR}"
+  XSD_EXPAT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/xsd-expat"
   QUICKSTART_DIR="${CMAKE_SOURCE_DIR}/examples/quickstart"
   XSDPARSE_DIR="${XSDPARSE_DIR}"
   C_COMPILER="${CMAKE_C_COMPILER}"

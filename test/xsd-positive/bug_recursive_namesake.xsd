@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- A recursive type under an element of the same name: the global `a` holds
+     `b`, `b` holds a local `a` of type T, and T's own `a` recurses into
+     itself, not into the global `a`. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="T">
+    <xs:sequence>
+      <xs:element name="a" type="T" minOccurs="0"/>
+    </xs:sequence>
+    <xs:attribute name="y" type="xs:int"/>
+  </xs:complexType>
+  <xs:element name="a">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="b" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="a" type="T" minOccurs="0"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

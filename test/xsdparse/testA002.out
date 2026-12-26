@@ -8,6 +8,7 @@ myElem = {
 				pattern = { [0-9]{,5}, [0-9] }
 				maxLength = 20
 			}
+			builtin = true
 			maxOccurs = 1
 			content = {}
 			minOccurs = 1
@@ -24,6 +25,7 @@ foo = {
 			facets = {
 				maxLength = 20
 			}
+			builtin = true
 			maxOccurs = 1
 			content = {}
 			minOccurs = 1

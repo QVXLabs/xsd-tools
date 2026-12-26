@@ -12,7 +12,7 @@ function int:new(typeFactory, typedef)
 end
 
 function int:typeName()
-   return ("xml_int")
+   return cname("int")
 end
 
 function int:inlineScalar()

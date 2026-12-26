@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Attribute optionality: required, default and fixed attributes always
+     have a value; every other attribute can be absent. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="box">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="item" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:attribute name="id" type="xs:unsignedInt" use="required"/>
+            <xs:attribute name="count" type="xs:unsignedInt"/>
+            <xs:attribute name="ratio" type="xs:double"/>
+            <xs:attribute name="flag" type="xs:boolean"/>
+            <xs:attribute name="label" type="xs:string"/>
+            <xs:attribute name="level" type="xs:int" default="3"/>
+            <xs:attribute name="version" type="xs:unsignedInt" fixed="1"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="note" minOccurs="0">
+          <xs:complexType>
+            <xs:simpleContent>
+              <xs:extension base="xs:string">
+                <xs:attribute name="lang" type="xs:string"/>
+                <xs:attribute name="rev" type="xs:unsignedShort"/>
+              </xs:extension>
+            </xs:simpleContent>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

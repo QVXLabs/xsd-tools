@@ -1,4 +1,16 @@
 [@lua
+include 'shared/attr'
+include 'shared/cnamespace'
+
+-- C identifier prefix of every emitted name (-cnamespace); CNS for macros
+-- and enumerators.
+cns = cnamespace()
+CNS = cns:upper()
+
+function cname(name)
+   return cns..'_'..name
+end
+
 function attrIterator(tbl)
    local function nxtAttrib(lst, key)
       local name, typeLst = next(lst, key)
@@ -7,16 +19,29 @@ function attrIterator(tbl)
    return nxtAttrib, tbl, nil
 end
 
+-- recursive reference (a `typeref` node) -> the enclosing element it names;
+-- filled by structNamePass
+typerefTarget = {}
+
+-- a builtin (leaf) type, as the model marks it
 function isSimpleType(typedef)
-   return (not next(typedef.attributes) and not next(typedef.content))
+   return typedef.builtin == true
+end
+
+-- Text content of an element as name, typedef; nil when it takes none. A
+-- child element named `string` takes the mixed text's content key.
+local mixedText = { builtin = true, struct = 'string', attributes = {}, content = {} }
+function getSimpleTypeContent(typedef)
+   local name, text = table.find(typedef.content,
+                                 function(elmName, elmTypedef)
+                                    return isSimpleType(elmTypedef)
+                                 end)
+   if not name and typedef.mixed then return 'string', mixedText end
+   return name, text
 end
 
 function isMixedType(typedef)
-   return (not isSimpleType(typedef)) and 
-          (nil ~= table.find(typedef.content, 
-                             function(elmName, elmTypedef)
-                                return isSimpleType(elmTypedef)
-                             end))
+   return nil ~= getSimpleTypeContent(typedef)
 end
 
 function schemaNameStripped()
@@ -57,7 +82,7 @@ end
 -- Escape a value for embedding inside a C "..." literal: quotes and backslash,
 -- plus control bytes as 3-digit octal. Enum literals are schema-controlled, so
 -- an unescaped `"` or `\` would break compilation (and splice arbitrary source).
-local function cStrEsc(s)
+function cStrEsc(s)
    return (tostring(s):gsub('[%c"\\]', function(ch)
       if ch == '"' then return '\\"'
       elseif ch == '\\' then return '\\\\'
@@ -91,7 +116,7 @@ end
 function c_facetChecks(label, strExpr, facets, typedef)
    local out = stringBuffer:new()
    local function guard(cond, msg)
-      out:append(("  if (%s && !(%s)) xml_invalid_(\"%s: %s\");\n"):format(
+      out:append(("  if (%s && !(%s)) "..cns.."_invalid_(\"%s: %s\");\n"):format(
          strExpr, cond, label, msg))
    end
    table.map(facets_checks(facets), function(_, c)
@@ -104,7 +129,7 @@ function c_facetChecks(label, strExpr, facets, typedef)
             or ("%s <= %s"):format(v, c.hi)
          out:append(("  if (%s) { long long _v = atoll(%s);\n"):format(
             strExpr, strExpr))
-         out:append(("    if (!(%s)) xml_invalid_(\"%s: out of range\");\n"):format(
+         out:append(("    if (!(%s)) "..cns.."_invalid_(\"%s: out of range\");\n"):format(
             cond, label))
          out:append("  }\n")
       elseif c.kind == 'length' then
@@ -123,7 +148,7 @@ function c_facetChecks(label, strExpr, facets, typedef)
             end)
             out:append(("  if (%s) { long long _v = atoll(%s);\n"):format(
                strExpr, strExpr))
-            out:append(("    if (!(%s)) xml_invalid_(\"%s: not permitted\");\n"):format(
+            out:append(("    if (!(%s)) "..cns.."_invalid_(\"%s: not permitted\");\n"):format(
                table.concat(cmps, " || "), label))
             out:append("  }\n")
          else
@@ -132,7 +157,7 @@ function c_facetChecks(label, strExpr, facets, typedef)
             out:append("    int _ok = 0;\n")
             out:append(c_sdbmStringSwitch(strExpr, c.values,
                function(_) return "        _ok = 1;\n" end))
-            out:append(("    if (!_ok) xml_invalid_(\"%s: not permitted\");\n"):format(
+            out:append(("    if (!_ok) "..cns.."_invalid_(\"%s: not permitted\");\n"):format(
                label))
             out:append("  }\n")
          end

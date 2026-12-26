@@ -1,42 +1,11 @@
-[@lua -- E3d: snapshot element namespace/form BEFORE trnsfrm_old, which drops
-	-- the element-level namespace/qualified fields (carrying them only onto leaf
-	-- content/attributes). Build a name -> {ns, qualified} map and record the
-	-- document's target namespace from the single top-level element. Gated on a
-	-- namespace being present: non-namespaced schemas leave nsByName empty and
-	-- emit byte-identical output.
-	nsByName = {}
-	nsTopLevel = {}
-	local function _nsCollect(name, node)
-		if type(node) ~= 'table' then return end
-		if node.namespace then
-			nsByName[name] = {ns = node.namespace, qualified = node.qualified}
-		end
-		table.map(node.content or {}, function(k, v) _nsCollect(k, v) end)
-	end
-	table.map(schema, function(k, v)
-		if type(v) == 'table' then
-			-- top-level elements are the document roots; only they declare xmlns
-			if v.namespace then nsTopLevel[k] = true end
-			_nsCollect(k, v)
-		end
-	end)
-	-- The document target namespace (single target per schema); nil when absent.
-	docRootNS = nil
-	table.map(nsTopLevel, function(name, _)
-		docRootNS = docRootNS or nsByName[name].ns
-	end)
-	-- Single synthesized prefix for the target NS (the XSD source prefix is not
-	-- in the model); StAX binds it on the root via setPrefix/writeNamespace.
-	nsPrefix = "tns"
-	include 'shared/trnsfrm_old'
-	schema = trnsfrm_oldFmt(schema)
-][@lua --include any shared 'helper' templates
+[@lua --include any shared 'helper' templates
 	return include 'shared/schemaEx'
 ][@lua --include Java/StAX type info
 	include 'shared/facets'
 	include 'shared/doc'
+	include 'shared/xmlns'
 	include 'includes/java-xml-stax/java_type_info'
-][@lua --c-safe names & dependency order (mirror python-sax)
+][@lua --java-safe names, element types & namespaces
 	-- handle custom template arguments
 	if __CMD_ARGS__["-h"] then
 		dbgPrint("Optional arguments for java-xml-stax template")
@@ -45,49 +14,47 @@
 	end
 	javaPKGName = __CMD_ARGS__["-package"] or "com.mobitv.app"
 	include 'includes/java-xml-stax/java_safe_name'
-	-- contract migration: assign de-collided .ident to every type and attribute,
-	-- seeded with the Java reserved set; then fix framework-file case clashes.
-	schema = schema.c_safeNames(JAVA_KEYWORDS)
-	guardFrameworkNames(schema)
-	-- collapse orphaned duplicate/ref dependents onto their ident-bearing
-	-- representative (shared/schemaEx) so every dependent is canonical below.
-	schema.canonicalizeDeps()
-	depOrder = schema.sortDependencies()
-	-- drop the root and collapse duplicates so each class / Factory entry is
-	-- emitted once.
-	depOrderSansRoot = normalizeDepList(schema, depOrder)
+	elmTypes = javaTypes()
 	-- Hex.java is only referenced by scalar hexBinary content/attributes.
-	needsHex = schema.uniqueTypes()["hexBinary"] ~= nil
-	-- E3d namespace helpers (no-ops when the schema has no targetNamespace).
-	-- The single document-root element is always qualified in the target NS;
-	-- local elements/attributes are qualified only when their XSD form is.
-	docRootName = next(schema.types[schema.root].dependents)
-	local function nsIsQualified(name)
-		if not docRootNS then return false end
-		if name == docRootName then return true end
-		local info = nsByName[name]
-		return info ~= nil and info.qualified == true
+	needsHex = schema_builtinsUsed()["hexBinary"] ~= nil
+	-- XML namespaces (shared/xmlns): every namespace gets a prefix (`tns` when
+	-- there is only one), bound by Document.marshal and declared on the
+	-- document-root start tag. Names outside a namespace are written bare.
+	xml = xmlns_names(elmTypes, 'tns')
+	hasNS = #xml.uris > 0
+	-- one Java statement per namespace: `call("prefix", "uri");`
+	function nsStatements(call, tabs)
+		return table.concat(table.filter(xml.uris, function(_, uri)
+			return table.concat({tabs, call, '(', javaStrLit(xml.prefix[uri]),
+				', ', javaStrLit(uri), ');\n'})
+		end))
 	end
-	-- Java expression for an element's namespace URI, or nil when unqualified.
-	function nsUriExpr(name)
-		return nsIsQualified(name) and ('"'..docRootNS..'"') or nil
+	-- Java test that the namespace in `ns` is `uri` (nil = no namespace)
+	local function nsTest(uri)
+		return uri and (javaStrLit(uri)..'.equals(ns)') or 'ns == null'
 	end
-	-- Smallest signed Java boxed type whose range contains the facet int-range
-	-- [lo,hi] (D2b). Java has no unsigned, so 0..255 -> Short. Returns
-	-- {box=, parse=} or nil when unbounded or non-numeric. Global so both the
-	-- per-type emission and the centralized unmarshal dispatch share it.
-	javaSigned = {
-		Byte    = {box = "Byte",    parse = "Byte.parseByte"},
-		Short   = {box = "Short",   parse = "Short.parseShort"},
-		Integer = {box = "Integer", parse = "Integer.parseInt"},
-		Long    = {box = "Long",    parse = "Long.parseLong"},
-	}
-	function javaNumType(info, facets)
-		if not info or (info.jtype ~= "Integer" and info.jtype ~= "Long") then
-			return nil
-		end
-		local box = facets_narrowestSigned(facets)
-		return box and javaSigned[box]
+	-- `switch (name)` with one case per item: run stmt(item) when the
+	-- (ns, name) pair in scope is the item's namespace and wire name
+	function nameSwitch(name, items, nsOf, stmt, tabs)
+		local out = stringBuffer:new()
+		out:append(tabs..'switch ('..name..') {\n')
+		table.map(items, function(_, item)
+			out:append(table.concat({
+				tabs, 'case ', javaStrLit(item.name), ':\n',
+				tabs, '\tif (', nsTest(nsOf(item)), ') ', stmt(item), '\n',
+				tabs, '\tbreak;\n',
+			}))
+		end)
+		out:append(tabs..'}\n')
+		return out:str()
+	end
+	-- `switch (ln)` creating the child type a start tag (ns, ln) names
+	function childSwitch(edges, tabs)
+		return nameSwitch('ln', edges,
+			function(edge) return edge.type.namespace end,
+			function(edge)
+				return 'return _factory.create'..edge.type.ident..'();'
+			end, tabs)
 	end
 ]/* command to split output: csplit - '/\/\* FILE: /' {*} */
 [@lua if not needsHex then return "" end
@@ -135,11 +102,12 @@ public abstract class Element {
 	protected Factory _factory;
 
 	public abstract String localName();
-	/* Target-namespace URI for qualified elements; null = no namespace. */
+	/* Namespace URI of a qualified element; null = no namespace. */
 	protected String namespaceURI() { return null; }
-	/* Emit namespace declarations after this element's start tag (root only). */
-	protected void marshalNamespaces(XMLStreamWriter w)
-			throws XMLStreamException {}
+	/* Set the attribute named (ns, an) from its value; others are ignored. */
+	protected void readAttribute(String ns, String an, String av) {}
+	/* New child for a start tag named (ns, ln); null when it has no such. */
+	protected Element createChild(String ns, String ln) { return null; }
 	protected void readContent() {}
 	protected void validate() {}
 	protected void marshalAttributes(XMLStreamWriter w)
@@ -154,15 +122,31 @@ public abstract class Element {
 		return _children;
 	}
 
+	/* StAX reports "no namespace" as null or ""; fold both to null. */
+	static String nsOrNull(String uri) {
+		return (uri == null || uri.isEmpty()) ? null : uri;
+	}
+
 	public void marshal(XMLStreamWriter w) throws XMLStreamException {
-		String ns = namespaceURI();
+[@lua if not hasNS then return '' end
+	return [[
+		marshal(w, false);
+	}
+
+	/* `declare` (the document root): also write the namespace declarations. */
+	void marshal(XMLStreamWriter w, boolean declare)
+			throws XMLStreamException {
+]]
+]		String ns = namespaceURI();
 		if (ns != null) {
 			w.writeStartElement(ns, localName());
 		} else {
 			w.writeStartElement(localName());
 		}
-		marshalNamespaces(w);
-		marshalAttributes(w);
+[@lua if not hasNS then return '' end
+	return '\t\tif (declare) {\n'..nsStatements('w.writeNamespace', '\t\t\t')
+		..'\t\t}\n'
+]		marshalAttributes(w);
 		marshalContent(w);
 		if (_children != null) {
 			for (Element c : _children) {
@@ -174,48 +158,15 @@ public abstract class Element {
 
 	/* Called with the reader positioned on this element's START_ELEMENT. */
 	public void unmarshal(XMLStreamReader r) throws XMLStreamException {
-[@lua -- centralized attribute unmarshalling: dispatch the concrete element name
-	-- (native switch -> hashCode), then per type hash each attribute name
-	-- straight onto its field. Replaces the per-class readAttributes virtual.
-	local function attrCase(name, attribute)
-		local line =
-			java_type_info[attribute.type].unmarshal.attribute(
-				attribute.ident, name)
-		local nw = javaNumType(java_type_info[attribute.type], attribute.facets)
-		if nw then
-			line = line:gsub("Integer%.parseInt", nw.parse)
-				:gsub("Long%.parseLong", nw.parse)
-		end
-		-- strip the `if (an.equals("name")) ` guard; route the bare assignment
-		-- onto the cast-typed `o`.
-		local assign = line:gsub('^%s*if %(an%.equals%("[^"]*"%)%)%s*', '')
-			:gsub('%s*$', '')
-		return '\t\t\t\tcase "'..name..'": o.'..assign..' break;\n'
-	end
-	local attributed = table.filter(depOrderSansRoot,
-		function(_, node) return next(node.attributes) and node or nil end)
-	if not next(attributed) then return '' end
-	local out = stringBuffer:new()
-	out:append('\t\tswitch (localName()) {\n')
-	table.map(attributed, function(_, node)
-		local jn = node.ident
-		out:append('\t\tcase "'..node.name..'": {\n')
-		out:append('\t\t\t'..jn..' o = ('..jn..') this;\n')
-		out:append('\t\t\tfor (int i = 0; i < r.getAttributeCount(); i++) {\n')
-		out:append('\t\t\t\tString an = r.getAttributeLocalName(i);\n')
-		out:append('\t\t\t\tString av = r.getAttributeValue(i);\n')
-		out:append('\t\t\t\tswitch (an) {\n')
-		table.map(node.attributes, function(name, attribute)
-			out:append(attrCase(name, attribute))
-		end)
-		out:append('\t\t\t\t}\n\t\t\t}\n\t\t\tbreak;\n\t\t}\n')
-	end)
-	out:append('\t\t}\n')
-	return out:str()
-]		while (r.hasNext()) {
+		for (int i = 0; i < r.getAttributeCount(); i++) {
+			readAttribute(nsOrNull(r.getAttributeNamespace(i)),
+				r.getAttributeLocalName(i), r.getAttributeValue(i));
+		}
+		while (r.hasNext()) {
 			int ev = r.next();
 			if (ev == XMLStreamConstants.START_ELEMENT) {
-				Element child = _factory.create(r.getLocalName());
+				Element child = createChild(nsOrNull(r.getNamespaceURI()),
+					r.getLocalName());
 				if (child == null) {
 					/* Unknown/foreign element: skip its whole subtree so the
 					 * pull loop stays balanced instead of NPEing on it. */
@@ -230,6 +181,7 @@ public abstract class Element {
 						_children = new ArrayList<Element>();
 					}
 					_children.add(child);
+					child._factory = _factory;
 					child.unmarshal(r);
 				}
 			} else if (ev == XMLStreamConstants.CHARACTERS
@@ -248,12 +200,13 @@ public abstract class Element {
 /* This file was generated by xsdb */
 package [@lua return javaPKGName];
 
-/* Overridable factory: unmarshal builds every element through create<Type>().
- * Subclass and override a create method to inject a custom subtype. */
+/* Overridable factory: unmarshal builds every element through create<Type>(),
+ * called by the parent whose child the start tag names. Subclass and override
+ * a create method to inject a custom subtype. */
 public class Factory {
 [@lua
 	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
+	table.map(elmTypes, function(_, node)
 		local jn = node.ident
 		outbuf:append(table.concat({
 			"\tprotected ", jn, " create", jn, "() {\n",
@@ -262,24 +215,7 @@ public class Factory {
 		}))
 	end)
 	return outbuf:str()
-]
-	/* Dispatch a START_ELEMENT local name to a freshly created element. */
-	public Element create(String localName) {
-		Element e;
-[@lua
-	local outbuf = stringBuffer:new()
-	table.map(depOrderSansRoot, function(_, node)
-		outbuf:append(table.concat({
-			"\t\tif (localName.equals(\"", node.name, "\")) e = create",
-			node.ident, "();\n\t\telse ",
-		}))
-	end)
-	return outbuf:str()
-]e = null;
-		if (e != null) e._factory = this;
-		return e;
-	}
-}
+]}
 
 /* FILE: Document.java */
 /* This file was generated by xsdb */
@@ -307,10 +243,8 @@ public class Document {
 		XMLStreamWriter w =
 			XMLOutputFactory.newInstance().createXMLStreamWriter(sw);
 		w.writeStartDocument("UTF-8", "1.0");
-[@lua return docRootNS
-		and ('\t\tw.setPrefix("'..nsPrefix..'", "'..docRootNS..'");\n')
-		or ""
-]		root.marshal(w);
+[@lua return nsStatements('w.setPrefix', '\t\t')
+]		root.marshal(w[@lua return hasNS and ', true' or '']);
 		w.writeEndDocument();
 		w.flush();
 		return sw.toString();
@@ -321,12 +255,24 @@ public class Document {
 		XMLStreamReader r = f.createXMLStreamReader(new StringReader(xml));
 		while (r.hasNext()) {
 			if (r.next() == XMLStreamConstants.START_ELEMENT) {
-				Element root = _factory.create(r.getLocalName());
+				Element root = createRoot(
+					Element.nsOrNull(r.getNamespaceURI()), r.getLocalName());
+				if (root == null) {
+					throw new XMLStreamException(
+						"unexpected root element: " + r.getLocalName());
+				}
+				root._factory = _factory;
 				root.unmarshal(r);
 				return root;
 			}
 		}
 		return null;
+	}
+
+	/* New root element for a start tag named (ns, ln); null when unknown. */
+	private Element createRoot(String ns, String ln) {
+[@lua return childSwitch(schema_children(schema_document()), '\t\t')
+]		return null;
 	}
 }
 [@lua -- emit one <Type>.java per complex type
@@ -376,18 +322,29 @@ public class Document {
 		end)
 		return out:str()
 	end
-	table.map(depOrderSansRoot, function(_, node)
-		local hasContent = next(node.content) ~= nil
-		local hasAttrs   = next(node.attributes) ~= nil
-		local contentInfo = hasContent
-			and java_type_info[node.content.type] or nil
+	-- D2b: the narrowed boxed type of a numeric attribute or text `v`, or nil
+	local function narrowed(v)
+		return javaNumType(java_type_info[v.type], v.facets)
+	end
+	-- the effective Java type of its field and accessors
+	local function javaTypeOf(v)
+		local nw = narrowed(v)
+		return nw and nw.box or java_type_info[v.type].jtype
+	end
+	-- `code` with its parse call retargeted to the narrowed type
+	local function parseNarrowed(code, v)
+		local nw = narrowed(v)
+		return nw and code:gsub("Integer%.parseInt", nw.parse)
+			:gsub("Long%.parseLong", nw.parse) or code
+	end
+	table.map(elmTypes, function(_, node)
+		local attrs, text = schema_attrs(node), schema_text(node)
+		local children = schema_children(node)
+		local hasContent = text ~= nil
+		local hasAttrs   = next(attrs) ~= nil
+		local contentInfo = hasContent and java_type_info[text.type] or nil
 		local jn = node.ident
-		-- D2b: narrowed boxed type for numeric content, or nil
-		local contentNarrow = hasContent
-			and javaNumType(contentInfo, node.content.facets) or nil
-		-- effective Java type for the content field/accessors
-		local contentJType = contentNarrow and contentNarrow.box
-			or (contentInfo and contentInfo.jtype)
+		local contentJType = hasContent and javaTypeOf(text)
 
 		outbuf:append(table.concat({
 			"\n/* FILE: ", jn, ".java */\n",
@@ -400,21 +357,18 @@ public class Document {
 			"public class ", jn, " extends Element {\n",
 		}))
 
-		-- attribute fields (narrowed boxed type for numeric facets, D2b).
-		-- Package-private (not private): Element.unmarshal assigns them directly
-		-- after casting, so they must be visible across the package.
-		table.map(node.attributes, function(attribName, attribute)
+		-- attribute fields (narrowed boxed type for numeric facets, D2b)
+		table.map(attrs, function(_, attribute)
 			-- #4: emit the attribute annotation above its field
 			outbuf:append(docComment(attribute.documentation, 'c', '\t'))
-			local nw = javaNumType(java_type_info[attribute.type],
-				attribute.facets)
+			local nw = narrowed(attribute)
 			if nw then
 				outbuf:append(table.concat({
-					"\t", nw.box, " _", attribute.ident, ";\n",
+					"\tprivate ", nw.box, " _", attribute.ident, ";\n",
 				}))
 			else
-				outbuf:append((java_type_info[attribute.type]
-					.field(attribute.ident):gsub("\tprivate ", "\t")))
+				outbuf:append(java_type_info[attribute.type]
+					.field(attribute.ident))
 			end
 		end)
 		-- text content field
@@ -429,7 +383,7 @@ public class Document {
 		outbuf:append(table.concat({
 			"\tpublic ", jn, "() {\n",
 		}))
-		table.map(node.attributes, function(attribName, attribute)
+		table.map(attrs, function(_, attribute)
 			if attribute.default then
 				outbuf:append(java_type_info[attribute.type]
 					.default(attribute.ident, attribute.default))
@@ -443,21 +397,11 @@ public class Document {
 			node.name, "\"; }\n\n",
 		}))
 
-		-- E3d: qualified elements carry their namespace URI; the document root
-		-- additionally declares the bound prefix after its start tag.
-		local nsUri = nsUriExpr(node.name)
-		if nsUri then
+		-- an element in a namespace carries its URI
+		if node.namespace then
 			outbuf:append(table.concat({
 				"\t@Override protected String namespaceURI() { return ",
-				nsUri, "; }\n\n",
-			}))
-		end
-		if docRootNS and node.name == docRootName then
-			outbuf:append(table.concat({
-				"\t@Override protected void marshalNamespaces(",
-				"XMLStreamWriter w) throws XMLStreamException {\n",
-				"\t\tw.writeNamespace(\"", nsPrefix, "\", \"", docRootNS,
-				"\");\n\t}\n\n",
+				javaStrLit(node.namespace), "; }\n\n",
 			}))
 		end
 
@@ -466,21 +410,38 @@ public class Document {
 			outbuf:append(
 				"\t@Override protected void marshalAttributes("
 				.. "XMLStreamWriter w) throws XMLStreamException {\n")
-			table.map(node.attributes, function(attribName, attribute)
-				outbuf:append(java_type_info[attribute.type]
-					.marshal.attribute(attribute.ident, attribName))
+			table.map(attrs, function(_, attribute)
+				-- a qualified attribute is named by namespace URI as well
+				local ns = xmlns_attrNS(attribute)
+				outbuf:append(java_type_info[attribute.type].marshal.attribute(
+					attribute.ident, (ns and (javaStrLit(ns)..", ") or "")
+						..javaStrLit(attribute.name)))
 			end)
 			outbuf:append("\t}\n\n")
+			-- unmarshal: a native switch on the attribute's local name
+			outbuf:append(table.concat({
+				"\t@Override protected void readAttribute(String ns, ",
+				"String an, String av) {\n",
+				nameSwitch('an', attrs, xmlns_attrNS, function(attribute)
+					return parseNarrowed(java_type_info[attribute.type]
+						.unmarshal.attribute(attribute.ident), attribute)
+				end, '\t\t'),
+				"\t}\n\n",
+			}))
+		end
+
+		-- children are resolved per parent, by namespace URI + local name
+		if next(children) then
+			outbuf:append(table.concat({
+				"\t@Override protected Element createChild(String ns, ",
+				"String ln) {\n",
+				childSwitch(children, '\t\t'),
+				"\t\treturn null;\n\t}\n\n",
+			}))
 		end
 
 		if hasContent then
-			local readBody = contentInfo.unmarshal.content()
-			-- D2b: retarget the parse call to the narrowed boxed type
-			if contentNarrow then
-				readBody = readBody
-					:gsub("Integer%.parseInt", contentNarrow.parse)
-					:gsub("Long%.parseLong", contentNarrow.parse)
-			end
+			local readBody = parseNarrowed(contentInfo.unmarshal.content(), text)
 			outbuf:append(table.concat({
 				"\t@Override protected void marshalContent(XMLStreamWriter w)",
 				" throws XMLStreamException {\n",
@@ -494,10 +455,8 @@ public class Document {
 		end
 
 		-- getters/setters for attributes
-		table.map(node.attributes, function(attribName, attribute)
-			local nw = javaNumType(java_type_info[attribute.type],
-				attribute.facets)
-			local jt = nw and nw.box or java_type_info[attribute.type].jtype
+		table.map(attrs, function(_, attribute)
+			local jt = javaTypeOf(attribute)
 			outbuf:append(table.concat({
 				"\tpublic ", jt, " ", attribute.ident, "() { return _",
 				attribute.ident, "; }\n",
@@ -528,14 +487,13 @@ public class Document {
 			checks:append(body)
 			checks:append("\t\t}\n")
 		end
-		if hasContent and node.content.facets then
-			emitChecks(contentJType, "_text", 'content', node.content.facets)
+		if hasContent and text.facets then
+			emitChecks(contentJType, "_text", 'content', text.facets)
 		end
-		table.map(node.attributes, function(an, attr)
+		table.map(attrs, function(_, attr)
 			if attr.facets then
-				local nw = javaNumType(java_type_info[attr.type], attr.facets)
-				local jt = nw and nw.box or java_type_info[attr.type].jtype
-				emitChecks(jt, "_" .. attr.ident, attr.ident, attr.facets)
+				emitChecks(javaTypeOf(attr), "_" .. attr.ident, attr.ident,
+					attr.facets)
 			end
 		end)
 		if #checks:str() > 0 then

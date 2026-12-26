@@ -80,16 +80,29 @@ function structNamePass(schema)
         return structName, typedef
       end
    end
-   local function _traverse(element)
+   -- the element called `name` in `scope`, after `skip` nearer ones
+   local function _enclosing(scope, name, skip)
+      if scope.name ~= name then return _enclosing(scope.outer, name, skip) end
+      if skip > 0 then return _enclosing(scope.outer, name, skip - 1) end
+      return scope.typedef
+   end
+   -- `scope`: the enclosing elements, nearest first
+   local function _traverse(element, scope)
       for _, atrTypename, atrTypedef in attrIterator(element.attributes) do
          atrTypedef.struct = atrTypename
       end
       for name, typedef in pairs(element.content) do
-         -- handle elements being defined multiple times
-         local structName, structTypeDef = _getType(name, typedef)
-         -- modify schema
-         typedef.struct = structName
-         _traverse(typedef)
+         if typedef.typeref then
+            local target = _enclosing(scope, typedef.typeref, typedef.typerefSkip or 0)
+            typerefTarget[typedef] = target
+            typedef.struct = target.struct
+         else
+            -- handle elements being defined multiple times
+            local structName, structTypeDef = _getType(name, typedef)
+            -- modify schema
+            typedef.struct = structName
+            _traverse(typedef, { name = name, typedef = typedef, outer = scope })
+         end
       end
       return element
    end

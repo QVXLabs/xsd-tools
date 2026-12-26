@@ -17,7 +17,7 @@
 		delete = {
 			definition = function() 
 				return table.concat({
-					'static void\ndestroy_charp_(xml_marshaller* pMarshaller, char** ppObj) {\n',
+					'static void\ndestroy_charp_(', cns, '_marshaller* pMarshaller, char** ppObj) {\n',
 					'\tif (*ppObj) {\n',
 					'\t\t*ppObj = pMarshaller->realloc(pMarshaller, *ppObj, 0);\n',
 					'\t}\n',
@@ -33,6 +33,10 @@
 		buildVar = function(obj, member) 
 			return table.concat({obj,'p',member,'_'})
 		end,
+		-- the pointer that is NULL when a value of this type is absent
+		nullPtr = function(obj)
+			return obj
+		end,
 		binding = {
 			marshal = {
 				definition = function()
@@ -40,7 +44,7 @@
 					-- always escaped; `"'` only in attribute context (isAttr).
 					-- Prevents markup injection from string values.
 					return table.concat({
-						'static void\ncstr_appendEscaped_(xml_marshaller* pMarshaller, xml_cstr* pOutStr, const char* pStr, int isAttr) {\n',
+						'static void\ncstr_appendEscaped_(', cns, '_marshaller* pMarshaller, ', cns, '_cstr* pOutStr, const char* pStr, int isAttr) {\n',
 						'\tconst char* pRun = pStr;\n',
 						'\tconst char* p;\n',
 						'\tfor (p = pStr; *p; ++p) {\n',
@@ -74,7 +78,7 @@
 			unmarshal = {
 				definition = function() 
 					return table.concat({
-						'void\nunmarshal_charp_(xml_marshaller* pMarshaller, const char* restrict pContent, char** restrict ppObj) {\n',
+						CNS, '_NO_UNUSED_WARNING\nstatic void\nunmarshal_charp_(', cns, '_marshaller* pMarshaller, const char* restrict pContent, char** restrict ppObj) {\n',
 						'\tif (*ppObj) {\n',
 						'\t\t*ppObj = pMarshaller->realloc(pMarshaller, *ppObj, 0);\n',
 						'\t}\n',

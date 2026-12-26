@@ -84,6 +84,8 @@ namespace Processors {
 		virtual ~LuaContent();
 		LuaType * Type(const std::string& rTypeName, const int maxOccurs,
 		               const int minOccurs = 1);
+		/* whether an entry of this name is already in the content table */
+		bool Has(const std::string& rName);
 	protected:
 		LuaContent();
 		LuaContent(lua_State* pLuaState);
@@ -119,8 +121,13 @@ namespace Processors {
 		/* attach the xs:documentation text; no-op when empty, and does not
 		   overwrite a doc already set (element-level wins over type-level) */
 		void Documentation(const std::string& rText);
-		/* mark this node as a by-name reference to a recursive element type */
-		void TypeRef(const std::string& rElemName);
+		/* mark this node as a by-name reference to a recursive element type:
+		   the enclosing element of that name, `skip` nearer ones passed over */
+		void TypeRef(const std::string& rElemName, int skip);
+		/* mark this table as a builtin XSD type rather than an element */
+		void Builtin();
+		/* mark this element as mixed content: it has `string` text */
+		void Mixed();
 	protected:
 		LuaType(lua_State * pLuaState, const std::string& rTypeName,
 		        const int maxOccurs, const int minOccurs = 1);

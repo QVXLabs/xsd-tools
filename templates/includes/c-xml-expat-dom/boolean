@@ -12,7 +12,7 @@ function boolean:new(typeFactory, typedef)
 end
 
 function boolean:typeName()
-   return ("xml_boolean")
+   return cname("boolean")
 end
 
 function boolean:inlineScalar()
@@ -40,7 +40,7 @@ end
 function boolean:defUnmarshal(elementName)
    out = stringBuffer:new()
    out:append("static void *\n")
-   out:append("xml_boolean_unmarshal_(const char * pStr, const xml_typeFactory * pFactory) {\n")
+   out:append(cns.."_boolean_unmarshal_(const char * pStr, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  void * slot;\n")
    out:append("  unsigned v = (unsigned)strtoul(pStr, NULL, 10);\n")
    -- xs:boolean has a fixed whiteSpace="collapse" facet: strtoul already
@@ -50,9 +50,13 @@ function boolean:defUnmarshal(elementName)
    out:append("    while (' '==*s||'\\t'==*s||'\\n'==*s||'\\r'==*s) ++s;\n")
    out:append("    n = strlen(s);\n")
    out:append("    while (n && (' '==s[n-1]||'\\t'==s[n-1]||'\\n'==s[n-1]||'\\r'==s[n-1])) --n;\n")
-   out:append("    v = (4 == n && 0 == strncasecmp(s, \"true\", 4));\n")
+   -- tolower per char: strncasecmp is POSIX, not C11
+   out:append("    v = (4 == n && 't' == tolower((unsigned char)s[0])"
+      .." && 'r' == tolower((unsigned char)s[1])"
+      .." && 'u' == tolower((unsigned char)s[2])"
+      .." && 'e' == tolower((unsigned char)s[3]));\n")
    out:append("  }\n")
-   out:append("  XML_SCALAR_ENCODE_(unsigned, slot, v, pFactory);\n")
+   out:append("  "..CNS.."_SCALAR_ENCODE_(unsigned, slot, v, pFactory);\n")
    out:append("  return slot;\n")
    out:append("}\n")
    return out:str()
@@ -63,6 +67,6 @@ function boolean:defDestroy()
 end
 
 function boolean:test()
-   return "True"
+   return "true"
 end
 ]

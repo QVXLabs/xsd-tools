@@ -11,7 +11,7 @@
 
    -- helper functions
    function isSimpleType(typedef) 
-	  return (next(typedef.fields) == nil)
+	  return typedef.builtin == true
    end
 
     function isRootElement(schema, type)                                   
