@@ -68,6 +68,7 @@ All notable changes to xsd-tools are documented here. The format is based on
   and a mixed-content type carries `mixed = true` and keeps its attributes.
 - Of two same-named element types that differ, which one keeps the bare name
   and which gets the numeric suffix (`item` / `item1`) can swap.
+- Uses expat 2.5.0 now.
 
 ### Removed
 - The `main` template, which dumped the compatibility layer's model; `test`
