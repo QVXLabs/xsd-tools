@@ -11,7 +11,8 @@ groups), `extension` / `restriction` over simple and complex content,
 `simpleType` `union` / `list`, **substitutionGroup**, **abstract** types,
 **recursive element types** (self- and mutually-recursive, e.g. a `tree` whose
 element contains itself — represented by-reference, not inline-expanded),
-restriction **facets** (enforced in generated code), `xs:include` and
+restriction **facets** (range, length and enumeration are enforced by the
+generated unmarshallers), `xs:include` and
 `xs:import` (same- and cross-namespace), namespaces / `targetNamespace` /
 `elementFormDefault`, and `xs:documentation` (emitted as comments).
 
@@ -35,6 +36,28 @@ influence the generated marshalling code:
 - `nillable`, `xsi:type` (runtime type substitution), and element-level
   `default` / `fixed`
 - `xs:documentation` embedded markup — the text is gathered, tags are ignored
+
+## Shapes the generated code, but not validated
+
+"Supported" above means the construct is reflected in the generated types. The
+generated code is a binding, not a validating parser: only range, length and
+enumeration facets are checked, and only on unmarshal.
+
+- **Element order and `choice` exclusivity** — `sequence` / `choice` / `all`
+  all generate the same set of child members, so no target checks the order of
+  children or that only one branch of a `choice` is present.
+- **Occurrence counts** — `maxOccurs` decides whether a child is a single
+  member or an array; the number of children in a document is not checked
+  against `minOccurs` / `maxOccurs`.
+- **`use="required"`** — shapes the attribute's member, but a missing required
+  attribute is not reported (`c-xml-expat` and `cpp-xml-expat` read it as a
+  zero value).
+- **Pattern facets** — accepted, not enforced by any target.
+- **Marshalling** — no target validates values, order or counts on output;
+  facets are checked on the unmarshal path only.
+
+How a target treats an *undeclared* element or attribute (reject, skip, or
+ignore) is target-specific — see its page under `docs/templates/`.
 
 ## Not supported — fails with a clean error (never crashes)
 

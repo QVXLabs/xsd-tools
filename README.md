@@ -62,10 +62,11 @@ Most targets construct schema types through overridable factory methods, so cons
   * **Extend without touching C++.** Output is driven by simple Lua
     [templates](templates/); a new target is a template file, not a fork and a
     rebuild. Copy the closest existing one and adapt the format-specific bits.
-  * **The schema's rules are enforced, not just documented.** Generated
+  * **Restriction facets are enforced, not just documented.** Generated
     unmarshallers validate XSD restriction facets at parse time — range,
-    length, and enumeration on both elements and attributes — so invalid
-    documents are rejected instead of silently accepted.
+    length, and enumeration on both elements and attributes — so out-of-range
+    values are rejected instead of silently accepted. (Document structure is
+    not validated — see the [capability map](docs/limitations.md).)
   * **Tighter types for free.** A facet-bounded integer narrows to the smallest
     type that fits (`0..255` → `uint8_t` in C, `Short` in Java), so the
     generated structs cost what they should.
