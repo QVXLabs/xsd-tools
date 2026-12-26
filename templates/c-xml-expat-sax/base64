@@ -3,26 +3,26 @@
 		type = 'c_type',
 		c_type = {
 			name = function() 
-				return 'xml_base64'
+				return cns..'_base64'
 			end,
 			definition = function() 
 				return table.concat({
 					'typedef struct {\n',
 					'\tuint8_t*\tpBuffer_;\n',
 					'\tuint32_t\tsize_;\n',
-					'} xml_base64;\n',
+					'} ', cns, '_base64;\n',
 				})
 			end,
 			statement = function(varName) 
 				return table.concat({
-					'xml_base64\t', varName, '_;\n',
+					cns, '_base64\t', varName, '_;\n',
 				})
 			end,
 		},
 		delete = {
 			definition = function() 
 				return table.concat({
-					'static void\ndestroy_xmlbase64_(xml_marshaller* pMarshaller, xml_base64* pObj) {\n',
+					'static void\ndestroy_xmlbase64_(', cns, '_marshaller* pMarshaller, ', cns, '_base64* pObj) {\n',
 					'\tif(pObj->pBuffer_) { \n',
 					'\tpObj->pBuffer_ = pMarshaller->realloc(pMarshaller, pObj->pBuffer_, 0);\n',
 					'\t}\n',
@@ -38,6 +38,9 @@
 		buildVar = function(obj, member) 
 			return table.concat({obj,member,'_'})
 		end,
+		nullPtr = function(obj)
+			return obj..'.pBuffer_'
+		end,
 		binding = {
 			marshal = {
 				definition = function() 
@@ -46,11 +49,11 @@
 						-- through the marshaller. Emitted once (base64 type is
 						-- defined once); reused by unmarshal.
 						'static void* xmlbase64_realloc_(void* ctx, void* ptr, size_t size, b64_memlife life) {\n',
-						'\txml_marshaller* pMarshaller = (xml_marshaller*)ctx;\n',
+						'\t', cns, '_marshaller* pMarshaller = (', cns, '_marshaller*)ctx;\n',
 						'\t(void)life;\n',
 						'\treturn pMarshaller->realloc(pMarshaller, ptr, size);\n',
 						'}\n',
-						'static void\nmarshal_xmlbase64_(xml_marshaller* pMarshaller, xml_buffer* pOutBuffer, const xml_base64* pObj) {\n',
+						'static void\nmarshal_xmlbase64_(', cns, '_marshaller* pMarshaller, ', cns, '_buffer* pOutBuffer, const ', cns, '_base64* pObj) {\n',
 						'\tb64_allocator b64Alloc = base64_allocator(xmlbase64_realloc_, pMarshaller);\n',
 						'\tchar* outStr = NULL;\n',
 						'\tsize_t outLen = 0;\n',
@@ -69,7 +72,7 @@
 			unmarshal = {
 				definition = function() 
 					return table.concat({
-						'static void\nunmarshal_xmlbase64_(xml_marshaller* pMarshaller, const char* pContent, xml_base64* pObj) {\n',
+						'static void\nunmarshal_xmlbase64_(', cns, '_marshaller* pMarshaller, const char* pContent, ', cns, '_base64* pObj) {\n',
 						'\tb64_allocator b64Alloc = base64_allocator(xmlbase64_realloc_, pMarshaller);\n',
 						'\tvoid* pData = NULL;\n',
 						'\tsize_t outLen = 0;\n',

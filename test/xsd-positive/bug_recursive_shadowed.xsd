@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!-- A recursive reference past a same-named element: the global `a` holds
+     `b`, `b` holds a local `a` of another shape (it has `x`), and that one
+     refers back to the global `a`, not to itself. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="b" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="a" minOccurs="0">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element ref="a" minOccurs="0"/>
+                  </xs:sequence>
+                  <xs:attribute name="x" type="xs:int"/>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

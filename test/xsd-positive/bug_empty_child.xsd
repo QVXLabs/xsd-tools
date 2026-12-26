@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- An empty complexType child (<marker/>) is an element, not its parent's
+     text type: it was dropped or broke generation in every binding. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="marker"><xs:complexType/></xs:element>
+        <xs:element name="label" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

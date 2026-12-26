@@ -1,0 +1,43 @@
+xsd-tools Generated Code Exception
+Version 1.0
+
+xsd-tools is licensed under the GNU General Public License, version 3 or (at
+your option) any later version ("the GPL"; see LICENSE.txt). This exception is
+an additional permission under section 7 of the GPL, granted by the copyright
+holders of xsd-tools. It applies to every part of xsd-tools, including the
+templates and template includes under templates/.
+
+1. Generated code is not covered by the GPL.
+
+   "Generated Code" is the output xsd-tools produces when it runs a template
+   over a schema: source files in C, C++, Java, Python, TypeScript or any
+   other language. Generated Code contains text copied from the templates
+   that produced it.
+
+   You may use, copy, modify, compile, link, distribute and sublicense
+   Generated Code, including the template text it contains, under terms of
+   your choice and for any purpose, commercial or non-commercial. The GPL
+   does not apply to Generated Code, and using Generated Code in a program
+   does not make that program subject to the GPL. No attribution is required.
+
+   This holds whether the template is one distributed with xsd-tools, a
+   modified copy of one, or one you wrote yourself.
+
+2. xsd-tools itself stays under the GPL.
+
+   The xsdb program, the template engine and the templates, as distributed
+   and as you modify them, remain covered by the GPL. If you distribute
+   xsd-tools or a modified version of it, including modified templates, the
+   GPL governs that distribution. As section 7 of the GPL allows, you may
+   remove this exception from a modified version you distribute; the
+   exception does not then apply to the output of that version.
+
+3. Other software keeps its own license.
+
+   Generated Code may call libraries that are not part of xsd-tools (for
+   example expat, libb64 and json-c). This exception does not change the
+   license of any such library.
+
+Generated Code is provided "as is", without warranty of any kind, to the
+extent permitted by law; sections 15 and 16 of the GPL apply to it as they do
+to xsd-tools.

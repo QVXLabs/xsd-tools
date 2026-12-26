@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<!-- Cardinality belongs to the parent->child edge. `item` is single under
+     `single` and repeated under `many` yet is one type; the two `list`
+     elements differ only in the cardinality of their `item`, so they are two
+     types. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="single">
+          <xs:complexType><xs:sequence>
+            <xs:element name="item" type="xs:string"/>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+        <xs:element name="many">
+          <xs:complexType><xs:sequence>
+            <xs:element name="item" type="xs:string" maxOccurs="unbounded"/>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+        <xs:element name="alpha">
+          <xs:complexType><xs:sequence>
+            <xs:element name="list">
+              <xs:complexType><xs:sequence>
+                <xs:element name="item" type="xs:string" maxOccurs="unbounded"/>
+              </xs:sequence></xs:complexType>
+            </xs:element>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+        <xs:element name="beta">
+          <xs:complexType><xs:sequence>
+            <xs:element name="list">
+              <xs:complexType><xs:sequence>
+                <xs:element name="item" type="xs:string"/>
+              </xs:sequence></xs:complexType>
+            </xs:element>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

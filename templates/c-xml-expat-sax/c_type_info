@@ -1,4 +1,9 @@
 [@lua --C type mapping objects
+	-- C identifier namespace of every generated name (-cnamespace)
+	include 'shared/cnamespace'
+	cns = cnamespace()
+	CNS = cns:upper()
+	include 'shared/attr'
 	include 'c-xml-expat-sax/char_p'
 	include 'c-xml-expat-sax/bool'
 	include 'c-xml-expat-sax/longdouble'
@@ -137,5 +142,33 @@
 	}
 	function c_narrowCType(xsdType, facets)
 		return facets_narrowType(c_type_info[xsdType], facets, c_narrowMap, c_intTypes)
+	end
+
+	-- How an element struct holds attribute `a`. A plain scalar that can be
+	-- absent (shared/attr) is a `const T*`, NULL when absent; anything else is
+	-- held by value (strings, lists and binaries carry their own pointer).
+	--   statement()   the member declaration
+	--   var(obj)      the member
+	--   value(obj)    its value (dereferenced when held by pointer)
+	--   ptr(obj)      the pointer that is NULL without a value, nil if none
+	--   present(obj)  as ptr, but nil when marshalling always writes the value
+	function c_attrMember(a)
+		local ct = c_narrowCType(a.type, a.facets)
+		local m = { ctype = ct, byPtr = not ct.nullPtr and not attrHasValue(a) }
+		if m.byPtr then
+			m.statement = function()
+				return 'const '..ct.c_type.name()..'*\tp'..a.ident..'_;\n'
+			end
+			m.var = function(obj) return obj..'p'..a.ident..'_' end
+			m.value = function(obj) return '*'..m.var(obj) end
+			m.ptr = m.var
+		else
+			m.statement = function() return ct.c_type.statement(a.ident) end
+			m.var = function(obj) return ct.buildVar(obj, a.ident) end
+			m.value = m.var
+			m.ptr = ct.nullPtr and function(obj) return ct.nullPtr(m.var(obj)) end
+		end
+		m.present = (m.byPtr or a.use ~= 'required') and m.ptr or nil
+		return m
 	end
 ]

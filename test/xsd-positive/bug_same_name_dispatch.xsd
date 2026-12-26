@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<!-- Two `id` elements of different types in different parents: alpha/id is a
+     colour, beta/id a bounded number. Each value is invalid for the other
+     type, so a parser that picks the child type by name alone fails. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="record">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="alpha">
+          <xs:complexType><xs:sequence>
+            <xs:element name="id">
+              <xs:simpleType>
+                <xs:restriction base="xs:string">
+                  <xs:enumeration value="red"/>
+                  <xs:enumeration value="green"/>
+                </xs:restriction>
+              </xs:simpleType>
+            </xs:element>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+        <xs:element name="beta">
+          <xs:complexType><xs:sequence>
+            <xs:element name="id">
+              <xs:simpleType>
+                <xs:restriction base="xs:int">
+                  <xs:minInclusive value="1000"/>
+                  <xs:maxInclusive value="2000"/>
+                </xs:restriction>
+              </xs:simpleType>
+            </xs:element>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

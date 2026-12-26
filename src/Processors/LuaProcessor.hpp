@@ -26,6 +26,9 @@
 
 #include <memory>
 #include <set>
+#include <string>
+#include <utility>
+#include <vector>
 #include "./src/XSDParser/Types.hpp"
 #include "./src/Processors/LuaProcessorBase.hpp"
 #include "./src/Processors/LuaAdapter.hpp"
@@ -75,6 +78,8 @@ namespace Processors {
 		 * referencing site for ref= elements, pNode otherwise) */
 		void processElement_(const XSD::Elements::Element* pNode,
 							 const XSD::Elements::Element* pOccursSite);
+		/* add the `string` text entry of a mixed-content type */
+		void addMixedText_(LuaContent& rContent);
 		/* dispatch a restriction's facet children to this processor */
 		void walkFacets_(const XSD::Elements::Node* pNode);
 		/* accumulate an attribute's restriction facets onto facets_ */
@@ -86,6 +91,11 @@ namespace Processors {
 		 * its own expansion (a cyclic schema) is rejected instead of
 		 * recursing until the stack overflows */
 		std::shared_ptr<std::set<const void*> > activePath_;
+		/* the elements being expanded, outermost first: XML element, name */
+		typedef std::vector<std::pair<const void*, std::string> > OpenElements;
+		std::shared_ptr<OpenElements> openElements_;
+		/* continue the expansion path of the processor this one nests in */
+		void inheritPath_(const LuaProcessor& rParent);
 	};
 }	/* using namespace Processors */
 #endif /* LUAPROCESSOR_HPP_ */

@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!-- Two `cfg` elements that differ only in an attribute's default are two
+     types; merging them gives one of them the other's default. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="alpha">
+          <xs:complexType><xs:sequence>
+            <xs:element name="cfg">
+              <xs:complexType>
+                <xs:attribute name="mode" type="xs:string" default="fastmode"/>
+              </xs:complexType>
+            </xs:element>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+        <xs:element name="beta">
+          <xs:complexType><xs:sequence>
+            <xs:element name="cfg">
+              <xs:complexType>
+                <xs:attribute name="mode" type="xs:string" default="slowmode"/>
+              </xs:complexType>
+            </xs:element>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

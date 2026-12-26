@@ -43,7 +43,7 @@ Per schema, the header declares:
   `virtual std::unique_ptr<json_<name>> create_<name>() const` per element.
   The default returns the generated class; subclass `Factory` and override a
   `create_*` to inject your own subtype. One virtual covers allocate+construct;
-  the returned `unique_ptr` covers destroy. Same idiom as cpp-xml-expat.
+  the returned `unique_ptr` covers destroy.
 - **`struct JsonRef`** (in `json_common.h`) — a move-only RAII owner around a
   `json_object*` that calls `json_object_put` on destruction, so json-c's
   manual refcounting becomes scope-bound. Copy is deleted; `get()`,

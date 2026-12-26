@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<!-- Two recursive types of the same shape: `wrap` holds `item`, `item` holds
+     `wrap` again. The two `item` elements look alike but recurse into
+     different `wrap` types (one has `color`, the other `weight`), so they are
+     two types. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="LeftT">
+    <xs:sequence>
+      <xs:element name="wrap" minOccurs="0">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="item" type="LeftT" minOccurs="0"/>
+          </xs:sequence>
+          <xs:attribute name="color" type="xs:string" use="required"/>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="RightT">
+    <xs:sequence>
+      <xs:element name="wrap" minOccurs="0">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="item" type="RightT" minOccurs="0"/>
+          </xs:sequence>
+          <xs:attribute name="weight" type="xs:int" use="required"/>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="left" type="LeftT"/>
+        <xs:element name="right" type="RightT"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

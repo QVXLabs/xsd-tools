@@ -12,12 +12,11 @@
 			})
 		end,
 		marshal = {
-			attribute = function(attribName, wireName)
-				wireName = wireName or attribName
+			attribute = function(attribName, name)
 				return table.concat({
 					"\t\tif (_", attribName,
-					" != null) w.writeAttribute(\"", wireName,
-					"\", String.valueOf(_", attribName, "));\n",
+					" != null) w.writeAttribute(", name,
+					", String.valueOf(_", attribName, "));\n",
 				})
 			end,
 			content = function()
@@ -28,11 +27,10 @@
 			end,
 		},
 		unmarshal = {
-			attribute = function(attribName, wireName)
-				wireName = wireName or attribName
+			attribute = function(attribName)
 				return table.concat({
-					"\t\t\tif (an.equals(\"", wireName, "\")) _",
-					attribName, " = Double.parseDouble(av.trim());\n",
+					"_",
+					attribName, " = Double.parseDouble(av.trim());",
 				})
 			end,
 			content = function()

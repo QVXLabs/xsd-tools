@@ -27,9 +27,11 @@ jobs:
         with:
           python-version: '3.11'
 
+      # macOS only: Linux installs its JDK with apt-get below.
       - uses: actions/setup-java@v5
+        if: runner.os == 'macOS'
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21'
 
       # Node for the ts-xml round-trips (tsc + fast-xml-parser via npm).
@@ -51,7 +53,11 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             sudo apt-get update
-            sudo apt-get install -y ninja-build maven
+            sudo apt-get install -y ninja-build maven openjdk-21-jdk
+            # The image's default java/JAVA_HOME is another JDK; select this one.
+            JAVA_HOME="/usr/lib/jvm/java-21-openjdk-$(dpkg --print-architecture)"
+            echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
             # The runner image ships a stray Lua dev package; find_package(Lua
             # 5.1 EXACT) matches it and links system liblua, but a mismatched
             # luac then compiles bytecode liblua rejects (LUA_ERRSYNTAX at

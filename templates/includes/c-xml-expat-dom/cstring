@@ -16,7 +16,7 @@ function cstring:instanceOf()
 end
 
 function cstring:typeName()
-   return ("xml_string")
+   return cname("string")
 end
 
 function cstring:typeDef()
@@ -34,7 +34,7 @@ function cstring:defMarshal()
    -- superset of what element content needs); expat un-escapes them on the way
    -- back, so the round trip is exact.
    out:append("static void\n")
-   out:append("xml_string_escapeAppend_(char ** ppOut, const char * pStr, const xml_typeFactory * pFactory) {\n")
+   out:append(cns.."_string_escapeAppend_(char ** ppOut, const char * pStr, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  const char * pRun = pStr;\n")
    out:append("  const char * p;\n")
    out:append("  for (p = pStr; *p; ++p) {\n")
@@ -56,16 +56,16 @@ function cstring:defMarshal()
    out:append("  if (p > pRun) cstr_appendEx_(ppOut, pRun, (unsigned)(p - pRun), pFactory);\n")
    out:append("}\n")
    out:append("static void\n")
-   out:append("xml_string_marshal_(const xml_string str, char ** ppOut, const xml_typeFactory * pFactory) {\n")
-   out:append("  xml_string_escapeAppend_(ppOut, str, pFactory);\n")
+   out:append(cns.."_string_marshal_(const "..cns.."_string str, char ** ppOut, const "..cns.."_typeFactory * pFactory) {\n")
+   out:append("  "..cns.."_string_escapeAppend_(ppOut, str, pFactory);\n")
    out:append("}\n")
    return out:str()
 end
 
 function cstring:defUnmarshal()
    out = stringBuffer:new()
-   out:append("static xml_string\n")
-   out:append("xml_string_unmarshal_(const char * pVal, const xml_typeFactory * pFactory) {\n")
+   out:append("static "..cns.."_string\n")
+   out:append(cns.."_string_unmarshal_(const char * pVal, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  return cstr_init_(pVal, -1, pFactory);\n")
    out:append("}\n")
    return out:str()
@@ -73,8 +73,8 @@ end
 
 function cstring:defDestroy()
    out = stringBuffer:new()
-   out:append("static xml_string\n")
-   out:append("xml_string_destroy_(xml_string str, const xml_typeFactory * pFactory) {\n")
+   out:append("static "..cns.."_string\n")
+   out:append(cns.."_string_destroy_("..cns.."_string str, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  if (str) cstr_destroy_(&str, pFactory);\n")
    out:append("  return str;\n")
    out:append("}\n")

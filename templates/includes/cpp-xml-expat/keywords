@@ -1,14 +1,13 @@
-[@lua -- Reserved code-identifiers for the cpp-xml-expat target: C++ keywords
-	-- the sanitizer must avoid, this target's framework type names (an element
-	-- named e.g. "Factory" would else redefine the generated class), and the
-	-- content_ bookkeeping base (an attribute named "content" would else map to
-	-- the same member as the text-content field). Passed to c_safeNames() by both
-	-- the binding and -test templates so their idents agree.
-	CPP_KEYWORDS = {}
-	local function reserve(list)
-		for w in list:gmatch('%S+') do CPP_KEYWORDS[w] = true end
+[@lua -- Reserved identifiers of the cpp-xml-expat target, passed to
+	-- schema_assignIdents() by the binding and its -test driver so their idents agree.
+	--   CPP_KEYWORDS          kept clear of element and attribute identifiers
+	--   CPP_TYPE_NAMES        kept clear of element identifiers only
+	--   CPP_MARSHALLER_NAMES  members of Marshaller a scope class can't be named
+	CPP_KEYWORDS, CPP_TYPE_NAMES, CPP_MARSHALLER_NAMES = {}, {}, {}
+	local function reserve(set, list)
+		for w in list:gmatch('%S+') do set[w] = true end
 	end
-	reserve[[
+	reserve(CPP_KEYWORDS, [[
 		alignas alignof and and_eq asm auto bitand bitor bool break case catch
 		char char16_t char32_t class compl const constexpr const_cast continue
 		decltype default delete do double dynamic_cast else enum explicit export
@@ -18,7 +17,46 @@
 		static_cast struct switch template this thread_local throw true try typedef
 		typeid typename union unsigned using virtual void volatile wchar_t while
 		xor xor_eq
+	]])
+	-- names the generated code uses unqualified, and its one macro
+	reserve(CPP_KEYWORDS, [[
+		std int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t
+		XML_Char XML_Parser XML_Status XMLCALL STR_W_SZ
+	]])
+	-- An attribute is the member <ident>_, which must not hide a member or a
+	-- helper an element's own functions call...
+	local members = [[
+		content contentCount owned
+		sdbmHash countTokens parseList splitTokens decodeList
+		decodeBase64 decodeBase64Max decodeHex decodeHexMax
+		parseBool parseFloat parseDouble parseLongDouble
+		parseInt8 parseInt16 parseInt32 parseInt64
+		parseUInt8 parseUInt16 parseUInt32 parseUInt64
 	]]
-	-- target framework identifiers + content_ member base
-	reserve[[ Element Factory Marshaller ParseRec MarshalRec content ]]
+	for w in members:gmatch('%S+') do
+		CPP_KEYWORDS[w] = true
+		CPP_KEYWORDS[w..'_'] = true
+	end
+	-- ...and the create_<name> parameter <ident>, which must not hide a local
+	-- or a helper of that function. Element names stay clear of every helper.
+	reserve(CPP_KEYWORDS, [[
+		mem_ at_ size_ roundUp_ strSize_ sizeOf_ sizeOfStrs_ sizeOfBins_
+		copy_ copyStrs_ copyBins_ isSpace_ nextToken_ hexValue_ grow_
+		factoryOr_ tlsFactory_
+	]])
+	-- the target's own types and enumerators
+	reserve(CPP_TYPE_NAMES, [[
+		Element Factory Marshaller Unmarshaller Document document ElementId Error
+		Binary allocator Header_ FactoryScope_ Bytes_
+		ERR_NONE ERR_MALFORMED ERR_UNEXPECTED_ELEMENT ERR_STRAY_TEXT ERR_FACET
+		ERR_NESTING ERR_NO_MEMORY ERR_EXCEPTION
+	]])
+	CPP_TYPE_NAMES[cns] = true
+	reserve(CPP_MARSHALLER_NAMES, [[
+		Document marshalBegin flush error
+		UInt8 UInt16 UInt32 UInt64 Int8 Int16 Int32 Int64 Bool String Float Double
+		LongDouble Base64 Hex
+		At_ Open_ append_ closeTo_ unwind_ close_ push_
+		buf_ open_ serial_ doc_ rooted_ error_
+	]])
 ]

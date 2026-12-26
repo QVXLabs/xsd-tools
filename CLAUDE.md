@@ -53,8 +53,10 @@ generated unmarshallers); plus `ElementExtracter`,
 block in a sandbox (`safeEnv.lua`, `setfenv`) and substitutes its return value.
 Template globals: `schema`, `__CMD_ARGS__`, `__SCHEMA_NAME__`, `sdbm_hash`,
 `include`, and table/string helpers (`map`/`merge`/`filter`/`find`, `split`).
-`include 'shared/x'` loads `templates/shared/x` (e.g. `schemaEx` adds
-`sortDependencies()`/`c_safeNames()`/`uniqueTypes()`; `trnsfrm_old` normalizes).
+`include 'shared/x'` loads `templates/shared/x`. `shared/schemaEx` is how a
+target reads the model: pure, memoized accessors over the raw `schema` tree
+(`schema_types()`, `schema_children()`, `schema_attrs()`, `schema_text()`,
+`schema_assignIdents()` …) — the tree itself is never reshaped or modified.
 Multi-file output uses `/* FILE: name */` markers.
 
 ## Conventions

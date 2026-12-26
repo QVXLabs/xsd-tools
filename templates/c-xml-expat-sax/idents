@@ -1,0 +1,32 @@
+[@lua -- Identifier assignment shared by the c-xml-expat binding and its -test
+	-- driver, which must agree on every generated name.
+	local keywords, typeOnly = {}, {}
+	local function reserve(set, list)
+		for w in list:gmatch('%S+') do set[w] = true end
+	end
+	-- C keywords plus the injected struct member basenames (eid_/Content_)
+	reserve(keywords, [[
+		auto break case char const continue default do double else enum extern
+		float for goto if inline int long register restrict return short signed
+		sizeof static struct switch typedef union unsigned void volatile while
+		eid Content
+	]])
+	-- <ns>_<ident> names the binding declares itself, kept clear of element
+	-- identifiers only (an attribute may still use them). `document` and
+	-- `flush` are taken as <ns>_marshal_<ident>.
+	reserve(typeOnly, [[
+		document flush marshal marshal_document marshal_flush unmarshal buffer
+		marshaller typeFactory ElementId cstr typeUnion prsElmRec mrshllElmRec
+	]])
+	-- likewise the scalar and list type names (<ns>_bool, <ns>_charList, ...)
+	table.map(c_type_info, function(_, ct)
+		local name = ct.c_type.name
+		name = 'function' == type(name) and name() or name
+		if name:sub(1, #cns + 1) == cns..'_' then
+			typeOnly[name:sub(#cns + 2)] = true
+		end
+	end)
+	schema_assignIdents(keywords, typeOnly)
+	-- the synthetic document is the document scope
+	schema_document().ident = 'document'
+]

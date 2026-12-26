@@ -1,0 +1,40 @@
+[@lua -- Element ids shared by the expat targets: `.elmid`, a unique nonzero
+	-- 32-bit value per element (0 is the document scope).
+	--
+	-- The id is the sdbm hash of the element's wire name (wireOf(node)), so
+	-- element dispatch can switch on the hash with the id enumerators as case
+	-- labels. Elements are visited in identifier order; one whose wire-name
+	-- hash is already taken (a second type under the same tag, or a true hash
+	-- collision) takes the hash of its identifier instead, re-salted until
+	-- unique.
+	function elmid_assign(nodes, wireOf)
+		local order = {}
+		table.map(nodes, function(_, node) order[#order + 1] = node end)
+		table.sort(order, function(a, b) return a.ident < b.ident end)
+		local taken = { [0] = true }
+		local late = {}
+		table.map(order, function(_, node)
+			local h = sdbm_hash(wireOf(node))
+			if taken[h] then
+				late[#late + 1] = node
+			else
+				taken[h] = true
+				node.elmid = h
+			end
+		end)
+		table.map(late, function(_, node)
+			local salt, h = 0, sdbm_hash(node.ident)
+			while taken[h] do
+				salt = salt + 1
+				h = sdbm_hash(node.ident..'#'..salt)
+			end
+			taken[h] = true
+			node.elmid = h
+		end)
+	end
+
+	-- An id as 8 hex digits (the engine integer is signed; %X renders unsigned)
+	function elmid_hex(id)
+		return ('%08X'):format(id)
+	end
+]

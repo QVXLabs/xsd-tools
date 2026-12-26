@@ -9,11 +9,11 @@ function list:new(typeFactory, typedef)
    local lstTypename = typedef.struct:match("list%((.+)%)")
    local retObj = baseType:new(typeFactory, typedef)   
    setmetatable(retObj, list)
-   retObj._listType = retObj:_getType({struct=lstTypename, attributes={}, content={}})
+   retObj._listType = retObj:_getType({struct=lstTypename, builtin=true, attributes={}, content={}})
    return retObj
 end
 
-function baseType:instanceOf()
+function list:instanceOf()
    return "list"
 end
 
@@ -45,19 +45,19 @@ function list:typeFactoryMethods()
 end
 
 function list:dclrMarshal()
-   return ("static void %s_marshal_(const %s, char **, const xml_typeFactory *);\n"):format(
+   return ("static void %s_marshal_(const %s, char **, const "..cns.."_typeFactory *);\n"):format(
       self:typeName(), self:typeName())
 end
 
 function list:dclrUnmarshal()
    return (
-      "static %s %s_unmarshal_(const char *, const xml_typeFactory *);\n"
+      "static %s %s_unmarshal_(const char *, const "..cns.."_typeFactory *);\n"
    ):format(
       self:typeName(), self:typeName())
 end
 
 function list:dclrDestroy()
-   return ("static %s %s_destroy_(%s, const xml_typeFactory *);\n"):format(
+   return ("static %s %s_destroy_(%s, const "..cns.."_typeFactory *);\n"):format(
       self:typeName(), self:typeName(), self:typeName())
 end
 
@@ -66,7 +66,7 @@ function list:defMarshal(elementName)
    local elmType = self:_elementType()
    out:append("static void\n")
    out:append(
-      ("%s_marshal_(const %s pVal, char ** ppOut, const xml_typeFactory * pFactory) {\n"):format(
+      ("%s_marshal_(const %s pVal, char ** ppOut, const "..cns.."_typeFactory * pFactory) {\n"):format(
      self:typeName(), self:typeName())
    )
    out:append(("  %s * pItr = (%s *)pVal;\n"):format(elmType, elmType))
@@ -74,11 +74,11 @@ function list:defMarshal(elementName)
    if self._listType:inlineScalar() then
       -- Box the heap-stored value into a slot for the scalar marshal.
       out:append("    void * xls_;\n")
-      out:append(("    XML_SCALAR_ENCODE_(%s, xls_, **pItr, pFactory);\n"):format(
+      out:append(("    "..CNS.."_SCALAR_ENCODE_(%s, xls_, **pItr, pFactory);\n"):format(
          self._listType:cType()))
       out:append(("    %s_marshal_(xls_, ppOut, pFactory);\n"):format(
          self._listType:typeName()))
-      out:append(("    XML_SCALAR_FREE_(%s, xls_, pFactory);\n"):format(
+      out:append(("    "..CNS.."_SCALAR_FREE_(%s, xls_, pFactory);\n"):format(
          self._listType:cType()))
    else
       out:append(("    %s_marshal_(*pItr, ppOut, pFactory);\n"):format(
@@ -97,11 +97,11 @@ function list:defUnmarshal(elementName)
    local elmType = self:_elementType()
    out:append(("static %s\n"):format(self:typeName()))
    out:append(
-      ("%s_unmarshal_(const char * pVal, const xml_typeFactory * pFactory) {\n"): format(self:typeName())
+      ("%s_unmarshal_(const char * pVal, const "..cns.."_typeFactory * pFactory) {\n"): format(self:typeName())
    )
    out:append(("  %s term = NULL;\n"):format(elmType))
-   out:append(("  xml_list_t_ list = list_(sizeof(%s), pFactory);\n"):format(elmType))
-   out:append("  xml_tokenizer_t_ tokenizer = tokenizer_(pVal, pFactory);\n")
+   out:append(("  "..cns.."_list_t_ list = list_(sizeof(%s), pFactory);\n"):format(elmType))
+   out:append("  "..cns.."_tokenizer_t_ tokenizer = tokenizer_(pVal, pFactory);\n")
    out:append("  const char        * pToken = tokenizer_next_(&tokenizer);\n")
    out:append("\n")
    out:append("  for (; *pToken; pToken = tokenizer_next_(&tokenizer)) {\n")
@@ -111,9 +111,9 @@ function list:defUnmarshal(elementName)
          :format(elmType, self._listType:cType()))
       out:append(("    void * xls_ = Unmarshal(%s, pToken, pFactory);\n"):format(
          self._listType:typeName()))
-      out:append(("    XML_SCALAR_LOAD_(%s, *val, xls_);\n"):format(
+      out:append(("    "..CNS.."_SCALAR_LOAD_(%s, *val, xls_);\n"):format(
          self._listType:cType()))
-      out:append(("    XML_SCALAR_FREE_(%s, xls_, pFactory);\n"):format(
+      out:append(("    "..CNS.."_SCALAR_FREE_(%s, xls_, pFactory);\n"):format(
          self._listType:cType()))
    else
       out:append(("    %s val = Unmarshal(%s, pToken, pFactory);\n"):format(
@@ -133,7 +133,7 @@ function list:defDestroy()
    out = stringBuffer:new()
    out:append(("static %s\n"):format(self:typeName()))
    out:append(
-      ("%s_destroy_(%s pVal, const xml_typeFactory * pFactory) {\n"):format(
+      ("%s_destroy_(%s pVal, const "..cns.."_typeFactory * pFactory) {\n"):format(
      self:typeName(), self:typeName())
    )
    out:append("  if (pVal) {\n")

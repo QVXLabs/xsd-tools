@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- targetNamespace with the default elementFormDefault (unqualified): only
+     the global `root` is in the namespace; `box` and `leaf` are in none. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="urn:example:local">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="box">
+          <xs:complexType><xs:sequence>
+            <xs:element name="leaf" type="xs:string"/>
+          </xs:sequence></xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

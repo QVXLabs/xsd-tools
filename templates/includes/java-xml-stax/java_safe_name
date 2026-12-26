@@ -1,5 +1,5 @@
 [@lua --Java reserved-identifier set for the contract sanitizer.
-	-- Passed to schema.c_safeNames so BOTH type (class) idents and attribute
+	-- Passed to schema_assignIdents so BOTH type (class) idents and attribute
 	-- accessor idents avoid: Java keywords; java.lang.Object methods that would
 	-- collide with a generated accessor; the Element base class's members
 	-- (fields prefixed '_' and its methods) that a subclass field/accessor
@@ -27,36 +27,26 @@
 		-- subclass field (_ident) or accessor (ident()) can't shadow them
 		['buf']=true, ['children']=true, ['factory']=true, ['text']=true,
 		['localName']=true, ['namespaceURI']=true, ['marshal']=true,
-		['marshalNamespaces']=true, ['marshalAttributes']=true,
-		['marshalContent']=true, ['readContent']=true, ['unmarshal']=true,
-		['validate']=true,
+		['marshalAttributes']=true, ['marshalContent']=true,
+		['readAttribute']=true, ['readContent']=true, ['createChild']=true,
+		['nsOrNull']=true, ['unmarshal']=true, ['validate']=true,
 		-- framework class names this target emits (block same-name type idents)
 		['Element']=true, ['Factory']=true, ['Document']=true, ['Hex']=true,
 	}
 	-- Case-insensitive framework-file guard: a type ident matching a framework
 	-- class name only by case would overwrite its file on a case-insensitive
-	-- filesystem (macOS/Windows). c_safeNames only de-collides exact matches,
-	-- so fix up case variants here.
+	-- filesystem (macOS/Windows). schema_assignIdents only de-collides exact
+	-- matches, so fix up case variants here.
 	local frameworkFiles = {
 		['element']=true, ['factory']=true, ['document']=true, ['hex']=true,
 	}
-	function guardFrameworkNames(schema)
-		for _, t in pairs(schema.types) do
+	-- The element types (shared/schemaEx), each with its Java class `.ident`
+	function javaTypes()
+		schema_assignIdents(JAVA_KEYWORDS)
+		local types = schema_types()
+		table.map(types, function(_, t)
 			while frameworkFiles[t.ident:lower()] do t.ident = t.ident.."_" end
-		end
-	end
-	-- Turn a topo-ordered dep list into the emit list: drop the root and
-	-- collapse duplicates so each class / Factory entry emits exactly once. The
-	-- dependents are already canonical (shared/schemaEx canonicalizeDeps), so
-	-- every node carries its .ident directly.
-	function normalizeDepList(schema, depOrder)
-		local seen, out = {}, {}
-		for _, v in ipairs(depOrder) do
-			if v.name ~= schema.root and not seen[v] then
-				seen[v] = true
-				out[#out + 1] = v
-			end
-		end
-		return out
+		end)
+		return types
 	end
 ]

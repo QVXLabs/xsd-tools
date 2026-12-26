@@ -19,6 +19,12 @@ include 'includes/c-xml-expat-dom/float'
 include 'includes/c-xml-expat-dom/double'
 include 'includes/c-xml-expat-dom/typename_pass'
 
+if __CMD_ARGS__["-h"] then
+   dbgPrint("Optional arguments for c-xml-expat-dom-test template")
+   dbgPrint(CNAMESPACE_HELP)
+   os.exit()
+end
+
 ctypes = types:new({
     ['anySimpleType']     = cstring,
     ['anyAtomicType']     = cstring,
@@ -73,11 +79,8 @@ ctypes = types:new({
 })
 
 -- Synthesize a sample document element. Reimplemented (vs the shared include)
--- to be recursion-safe: dispatch each child on its resolved type's class (a
--- complexType binding is emitted as its own wire element, a scalar via the
--- facet path) rather than isSimpleType(), which misreads a complex child as a
--- leaf. A self/mutually recursive type is its own ancestor, so also cap
--- re-entry per active path to keep the synthesized document finite.
+-- to be recursion-safe: a self/mutually recursive type is its own ancestor, so
+-- re-entry is capped per active path to keep the synthesized document finite.
 local _testDepth = {}
 function complexType:test(XSDName, isRoot)
    local key = self._typedef.struct
@@ -85,26 +88,22 @@ function complexType:test(XSDName, isRoot)
    if key then _testDepth[key] = (_testDepth[key] or 0) + 1 end
    local out = stringBuffer:new()
    local tag = c_nsTagName(XSDName, self._typedef)
-   local nsDecl = isRoot and c_nsRootDecl(self._typedef) or ""
+   local nsDecl = isRoot and c_nsRootDecl() or ""
    local atrLst = {[1] = "<"..tag..nsDecl}
    for atrName, _, atrTypedef in attrIterator(self._typedef.attributes) do
       local atrType = ctypes:getType(atrTypedef)
+      -- a fixed attribute can only carry its fixed value
+      local value = atrTypedef.fixed and cStrEsc(atrTypedef.fixed)
+         or atrType:test(atrTypedef.facets)
       atrLst[#atrLst + 1] = c_nsTagName(atrName, atrTypedef)
-         .."=\\\""..atrType:test(atrTypedef.facets).."\\\""
+         .."=\\\""..value.."\\\""
    end
    out:append(table.concat(atrLst, " "))
    out:append(">")
    table.map(self._typedef.content, function(elementName, typedef)
       local ctype = self:_getType(typedef)
       if getmetatable(ctype) == complexType then
-         -- A cyclic reentry is modelled as an empty-content stub (no children,
-         -- no attributes). The marshaller can't round-trip a childless nested
-         -- element, so omit it; the recursion edge is still exercised one level
-         -- up, and the synthesised document stays schema-faithful and finite.
-         if next(ctype._typedef.content)
-               or next(ctype._typedef.attributes) then
-            out:append(ctype:test(elementName))
-         end
+         out:append(ctype:test(elementName))
       else
          out:append(ctype:test(typedef.facets))
       end
@@ -125,7 +124,7 @@ function outputTestXml(XSDDoc)
 end
 
 -- transform schema
-schema = structNamePass(schema)
+schema = structNamePass(c_nsQualifyGlobals(schema))
 ]
 /* From [@lua return __SCHEMA_NAME__] */
 #include <stdio.h>
@@ -133,29 +132,65 @@ schema = structNamePass(schema)
 #include <stdlib.h>
 #include <assert.h>
 #include <expat.h>
-#include "xml_[@lua return schemaNameStripped()].h"
+#include "[@lua return cns]_[@lua return schemaNameStripped()].h"
 /* ------------ */
 static const char kInputXml_[] =
 	"<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
 [@lua
 local out = {}
 local str = outputTestXml(schema)
-for i = 0,string.len(str), 64 do
-   out[#out + 1] = "\t\""..string.sub(str, i, i+63).."\""
+local from, i = 1, 1
+while i <= #str do
+   -- step over a whole C escape, so a chunk never ends inside one
+   i = i + (str:sub(i, i) ~= "\\" and 1 or str:match("^\\%d%d%d", i) and 4 or 2)
+   if i - from >= 64 or i > #str then
+      out[#out + 1] = "\t\""..str:sub(from, i - 1).."\""
+      from = i
+   end
 end
 return table.concat(out,"\n")..";"
 ]
 
+/* Counts live blocks so a leak, or a path that bypasses the hook, fails the run. */
+static long gsBlocks_ = 0;
+static unsigned long gsCalls_ = 0;
+/* ------------ */
+static void *
+countingRealloc_(const struct [@lua return cns]_typeFactory * pFactory, void * pMem, size_t size, const char * pFile, const unsigned line) {
+  (void)pFactory; (void)pFile; (void)line;
+  ++gsCalls_;
+  if (!size) {
+    if (pMem) --gsBlocks_;
+    free(pMem);
+    return NULL;
+  }
+  if (!pMem) ++gsBlocks_;
+  return realloc(pMem, size);
+}
+/* ------------ */
 int main(void) {
+  [@lua return cns]_typeFactory factory;
   char *pMarshalledDoc;
-  xml_typelist *pItr;  
-  xml_typelist * pDoc = xml_unmarshal(kInputXml_, strlen(kInputXml_), NULL);
+  [@lua return cns]_typelist * pDoc;[@lua
+if not next(schema) then
+   return "\n  return 0; /* the schema declares no element: nothing to round-trip */"
+end]
+  memset(&factory, 0, sizeof(factory));
+  factory.[@lua return cns]_realloc = countingRealloc_;
+  pDoc = [@lua return cns]_unmarshal(kInputXml_, strlen(kInputXml_), &factory);
   /* verify marshalling */
-  pMarshalledDoc = xml_marshal(pDoc, NULL);
-  assert(!strcmp(kInputXml_, pMarshalledDoc));
+  pMarshalledDoc = [@lua return cns]_marshal(pDoc, &factory);
+  if (strcmp(kInputXml_, pMarshalledDoc)) {
+    fprintf(stderr, "round trip mismatch:\n%s\n", pMarshalledDoc);
+    return 1;
+  }
   /* clean up */
-  xml_destroy(&pDoc, NULL);  
-  free(pMarshalledDoc);
+  [@lua return cns]_destroy(&pDoc, &factory);
+  countingRealloc_(&factory, pMarshalledDoc, 0, __FILE__, __LINE__);
+  if (!gsCalls_ || gsBlocks_) {
+    fprintf(stderr, "allocator: %lu calls, %ld blocks outstanding\n", gsCalls_, gsBlocks_);
+    return 1;
+  }
   return 0;
 }
 

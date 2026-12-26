@@ -12,10 +12,11 @@ function complexType:new(typeFactory, typedef)
    return retObj
 end
 
--- A scalar attribute that is required or carries a default is always present,
--- so it is stored by value (no NULL-ability needed).
-local function attrAlwaysPresent(atrTypedef)
-   return atrTypedef.use == "required" or atrTypedef.default ~= nil
+-- Value an absent attribute takes (its default, else its fixed value), as the
+-- body of a C string literal.
+local function attrAbsentValue(atrTypedef)
+   local value = atrTypedef.default or atrTypedef.fixed
+   return value and cStrEsc(value)
 end
 
 function complexType:typeDef()
@@ -23,15 +24,15 @@ function complexType:typeDef()
    -- emit the element/type annotation (#4) above its struct
    out:append(docComment(self._typedef.documentation, 'c', ''))
    out:append(("typedef struct %s {\n"):format(self:typeName()))
-   out:append(("  xml_typelist * pContent_;\n"))
+   out:append(("  "..cns.."_typelist * pContent_;\n"))
    table.map(self._typedef.attributes,
              function(atrName, atrTypeTbl)
                 local _, atrTypedef = next(atrTypeTbl)
                 local atrType = self:_getType(atrTypedef)
-                -- Inline scalars: by value when always present, else a pointer
+                -- Inline scalars: by value when attrHasValue, else a pointer
                 -- to the value (NULL == absent). Non-scalars stay pointers.
                 local fieldType = atrType:typeName()
-                if atrType:inlineScalar() and not attrAlwaysPresent(atrTypedef) then
+                if atrType:inlineScalar() and not attrHasValue(atrTypedef) then
                    fieldType = fieldType .. " *"
                 end
                 -- emit the attribute annotation (#4) above its field
@@ -45,53 +46,51 @@ end
 function complexType:typeFactoryMethods()
    out = stringBuffer:new()
    out:append(
-      ("  %s (*%sAllocator)(const struct xml_typeFactory *);\n"):format(self:typeName(), self:typeName())
+      ("  %s (*%sAllocator)(const struct "..cns.."_typeFactory *);\n"):format(self:typeName(), self:typeName())
    )
    out:append(
-      ("  void (*%sConstructor)(const struct xml_typeFactory *, %s);\n"):format(
+      ("  void (*%sConstructor)(const struct "..cns.."_typeFactory *, %s);\n"):format(
      self:typeName(), self:typeName())
    )
    out:append(
-      ("  %s (*%sDestructor)(const struct xml_typeFactory *, %s);\n"):format(
+      ("  %s (*%sDestructor)(const struct "..cns.."_typeFactory *, %s);\n"):format(
      self:typeName(), self:typeName(), self:typeName())
    )
    return out:str()
 end
 
 function complexType:dclrMarshal()
-   return ("static void %s_marshal_(const %s, char **, const xml_typeFactory *);\n"):format(
+   return ("static void %s_marshal_(const %s, char **, const "..cns.."_typeFactory *);\n"):format(
       self:typeName(), self:typeName())
 end
 
 function complexType:dclrUnmarshal()
    return (
-      "static %s %s_unmarshal_(const char **, const xml_typeFactory *);\n"
+      "static %s %s_unmarshal_(const char **, const "..cns.."_typeFactory *);\n"
    ):format(
       self:typeName(), self:typeName())
 end
 
 function complexType:dclrDestroy()
-   return ("static %s %s_destroy_(%s, const xml_typeFactory *);\n"):format(
+   return ("static %s %s_destroy_(%s, const "..cns.."_typeFactory *);\n"):format(
       self:typeName(), self:typeName(), self:typeName())
 end
 
-function complexType:defMarshal(elementName, isRoot)
-   -- Namespaced output: tag carries its prefix when qualified, and the root
-   -- element binds the xmlns/prefix declaration. Gated on `namespace`, so
-   -- non-namespaced schemas emit the bare tag exactly as before.
+function complexType:defMarshal(elementName)
+   -- Namespaced output: the tag carries its prefix when qualified; the xmlns
+   -- declarations are spliced onto the document root by the marshal entry.
    local tag = c_nsTagName(elementName, self._typedef)
-   local nsDecl = isRoot and c_nsRootDecl(self._typedef) or ""
    out = stringBuffer:new()
    out:append("static void\n")
    out:append(
-      ("%s_marshal_(const %s pObj, char ** ppOut, const xml_typeFactory * pFactory) {\n"):format(
+      ("%s_marshal_(const %s pObj, char ** ppOut, const "..cns.."_typeFactory * pFactory) {\n"):format(
      self:typeName(), self:typeName())
    )
-   -- No attributes (and no ns decl): coalesce open tag and '>' into one append.
-   if table.isEmpty(self._typedef.attributes) and nsDecl == "" then
+   -- No attributes: coalesce open tag and '>' into one append.
+   if table.isEmpty(self._typedef.attributes) then
       out:append(("  cstr_append_(ppOut, \"<%s>\", pFactory);\n"):format(tag))
    else
-      out:append(("  cstr_append_(ppOut, \"<%s%s\", pFactory);\n"):format(tag, nsDecl))
+      out:append(("  cstr_append_(ppOut, \"<%s\", pFactory);\n"):format(tag))
       table.map(
          self._typedef.attributes,
          function(atrName, atrTypeTbl)
@@ -101,7 +100,7 @@ function complexType:defMarshal(elementName, isRoot)
             -- struct field stays the bare local name.
             local wire = c_nsTagName(atrName, atrTypedef)
             if atrType:inlineScalar() then
-               if attrAlwaysPresent(atrTypedef) then
+               if attrHasValue(atrTypedef) then
                   out:append(
                      ("  MarshalScalarValue(\"%s\", %s, %s, pObj->%s, ppOut, pFactory);\n")
                      :format(wire, atrType:typeName(), atrType:cType(), atrName))
@@ -122,7 +121,7 @@ function complexType:defMarshal(elementName, isRoot)
       )
       out:append(("  cstr_append_(ppOut, \">\", pFactory);\n"))
    end
-   out:append(("  xml_typelist_marshal_(pObj->pContent_, ppOut, pFactory);\n"))
+   out:append(("  "..cns.."_typelist_marshal_(pObj->pContent_, ppOut, pFactory);\n"))
    out:append(("  cstr_append_(ppOut, \"</%s>\", pFactory);\n"):format(tag))
    out:append(("}\n"))
    return out:str()
@@ -132,7 +131,7 @@ function complexType:defUnmarshal(elementName)
    out = stringBuffer:new()
    out:append(("static %s\n"):format(self:typeName()))
    out:append(
-      ("%s_unmarshal_(const char ** ppAttribs, const xml_typeFactory * pFactory) {\n"): format(self:typeName())
+      ("%s_unmarshal_(const char ** ppAttribs, const "..cns.."_typeFactory * pFactory) {\n"): format(self:typeName())
    )
    out:append("  void * pTmp = NULL;\n")
    out:append(
@@ -140,13 +139,12 @@ function complexType:defUnmarshal(elementName)
      self:typeName(), self:typeName())
    )
    if not table.isEmpty(self._typedef.attributes) then
-      -- Wire name (prefixed when qualified) drives the hash/strcmp dispatch;
-      -- the C struct field keeps the bare local name. Map wire->local so the
-      -- body can recover the field name.
+      -- The parser's name (`uri:local` when qualified) drives the hash
+      -- dispatch; the C struct field keeps the bare local name.
       local wireName = {}
       table.map(self._typedef.attributes, function(atrName, atrTypeTbl)
          local _, atrTypedef = next(atrTypeTbl)
-         wireName[atrName] = c_nsTagName(atrName, atrTypedef)
+         wireName[atrName] = c_nsExpatName(atrName, atrTypedef)
       end)
       -- Group by sdbm hash so colliding names share one case (duplicate case
       -- labels won't compile); within a colliding case strcmp-confirm the name.
@@ -161,7 +159,7 @@ function complexType:defUnmarshal(elementName)
          local atrType = self:_getType(atrTypedef)
          local b = stringBuffer:new()
          if atrType:inlineScalar() then
-            if attrAlwaysPresent(atrTypedef) then
+            if attrHasValue(atrTypedef) then
                b:append((indent..
                   "UnmarshalScalarValue(%s, %s, pRet->%s, ppAttribs[1], pFactory);\n")
                   :format(atrType:typeName(), atrType:cType(), atrName))
@@ -182,14 +180,16 @@ function complexType:defUnmarshal(elementName)
          return b:str()
       end
       -- By-value scalar defaults have no NULL sentinel, so pre-fill the
-      -- default before the parse loop; a present attribute overwrites it.
+      -- default/fixed value before the parse loop; a present attribute
+      -- overwrites it.
       table.map(self._typedef.attributes, function(atrName, atrTypeTbl)
          local _, atrTypedef = next(atrTypeTbl)
          local atrType = self:_getType(atrTypedef)
-         if atrType:inlineScalar() and atrTypedef.default then
+         local absent = attrAbsentValue(atrTypedef)
+         if atrType:inlineScalar() and absent then
             out:append(
                ("  UnmarshalScalarValue(%s, %s, pRet->%s, \"%s\", pFactory);\n"):format(
-                  atrType:typeName(), atrType:cType(), atrName, atrTypedef.default))
+                  atrType:typeName(), atrType:cType(), atrName, absent))
          end
       end)
       out:append("  for (; *ppAttribs; ppAttribs += 2) {\n")
@@ -215,13 +215,14 @@ function complexType:defUnmarshal(elementName)
      function(atrName, atrTypeTbl)
         local _, atrTypedef = next(atrTypeTbl)
         local atrType = self:_getType(atrTypedef)
-        if atrType._typedef.default and not atrType:inlineScalar() then
+        local absent = attrAbsentValue(atrTypedef)
+        if absent and not atrType:inlineScalar() then
            out:append(
           ("  pRet->%s = Default(%s, pRet->%s, \"%s\", pFactory);\n"):format(
              atrName, 
              atrType:typeName(), 
              atrName, 
-             atrType._typedef.default)
+             absent)
            )
         end
      end
@@ -237,7 +238,7 @@ function complexType:defDestroy()
    out = stringBuffer:new()
    out:append(("static %s\n"):format(self:typeName()))
    out:append(
-      ("%s_destroy_(%s pObj, const xml_typeFactory * pFactory) {\n"):format(
+      ("%s_destroy_(%s pObj, const "..cns.."_typeFactory * pFactory) {\n"):format(
      self:typeName(), self:typeName())
    )
    table.map(
@@ -246,8 +247,8 @@ function complexType:defDestroy()
      local _, atrTypedef = next(atrTypeTbl)
      local atrType = self:_getType(atrTypedef)
      if atrType:inlineScalar() then
-        -- By value: nothing to free. Optional-no-default: free the value ptr.
-        if not attrAlwaysPresent(atrTypedef) then
+        -- By value: nothing to free. Otherwise free the value pointer.
+        if not attrHasValue(atrTypedef) then
            out:append(
               ("  if (pObj->%s) pObj->%s = ReallocateMemory(pFactory, pObj->%s, 0);\n")
               :format(atrName, atrName, atrName))
@@ -260,7 +261,7 @@ function complexType:defDestroy()
      end
       end
    )
-   out:append("  xml_destroy(&pObj->pContent_, pFactory);\n")
+   out:append("  "..cns.."_destroy(&pObj->pContent_, pFactory);\n")
    out:append(
       ("  return DestroyElement(%s, pObj, pFactory);\n"):format(
      self:typeName())
@@ -273,10 +274,10 @@ function complexType:test(XSDName, isRoot)
    local out = stringBuffer:new()
    local attributes = self._typedef.attributes
    local content = self._typedef.content
-   -- Wire tag (prefixed when qualified) + root xmlns/prefix declaration; both
+   -- Wire tag (prefixed when qualified) + the root's xmlns declarations; both
    -- must mirror the marshaller exactly so the round-trip self-check holds.
    local tag = c_nsTagName(XSDName, self._typedef)
-   local nsDecl = isRoot and c_nsRootDecl(self._typedef) or ""
+   local nsDecl = isRoot and c_nsRootDecl() or ""
    -- attributes
    local atrLst = {[1]="<"..tag..nsDecl}
    for atrName, atrTypename, atrTypedef in attrIterator(attributes) do

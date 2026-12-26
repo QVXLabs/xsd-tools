@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!-- An empty complexType child named like a builtin type (<gMonthDay/>) is
+     still an element: a model that tells leaves apart by name alone drops
+     it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="gMonthDay"><xs:complexType/></xs:element>
+        <xs:element name="count" type="xs:int"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

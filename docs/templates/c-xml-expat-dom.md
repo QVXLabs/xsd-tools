@@ -18,6 +18,21 @@ build/xsdb --out-dir out/ c-xml-expat-dom test/xsd-positive/testA026.xsd
 
 Output is split on `/* FILE: */` markers (`xml_<schema>.h`, `xml_<schema>.c`).
 
+**`-cnamespace <ns>`** (default `xml`) sets the C identifier prefix of the
+binding; it is unrelated to the XML `targetNamespace`. Every external name
+(`<ns>_unmarshal`, `<ns>_typelist`, `<ns>_typeFactory`, the type names, the
+`<NS>_FOO` enumerators, the `<NS>_<SCHEMA>_H` guard) and the file names
+(`<ns>_<schema>.h/.c`) take it; everything else in the `.c` is `static`. Two
+bindings generated with different prefixes — even of the same schema — compile
+and link into one binary. Pass the same option to `c-xml-expat-dom-test`.
+
+```sh
+build/xsdb --out-dir out/ c-xml-expat-dom order.xsd -cnamespace shop
+# -> out/shop_order.h  out/shop_order.c   (shop_unmarshal, shop_typelist, SHOP_ITEM, ...)
+```
+
+The names below are shown with the default prefix.
+
 ## Toolchain & dependencies
 
 - A C compiler (round-trip harness uses `C_COMPILER` at **`-std=c11`**).
@@ -63,15 +78,32 @@ on a 32-bit target) falls back to heap, with the slot holding the pointer.
 `XML_SCALAR_ENCODE_`/`LOAD_`/`FREE_`). The dispatch tables in
 `xml_typelist_marshal_` / `xml_destroy` choose `MarshalContentScalar` /
 `DestroyScalar` (pass the slot straight through) vs `MarshalContent` /
-`Destroy` (cast the pointer) per type — `ctype:inlineScalar()` decides. Scalar
-**attributes** that are required or have a default are stored by value;
-optional-no-default scalar attributes keep a nullable pointer.
+`Destroy` (cast the pointer) per type — `ctype:inlineScalar()` decides.
+
+**Attributes.** A scalar attribute that always has a value — `use="required"`,
+or one with a `default` or `fixed` value — is stored by value, and an absent
+one reads as its `default`/`fixed` value. Any other scalar attribute is a
+pointer that is `NULL` when the attribute is absent, and is then not written
+on marshal. String-like attributes are `char*` (`NULL` when absent, or the
+`default`/`fixed` text). A `fixed` attribute present with another value is not
+rejected. Attributes the schema does not declare are ignored.
 
 **Factory (Allocator/Constructor/Destructor triple).** `xml_typeFactory` holds
 `xml_realloc(F, ptr, size, file, line)` plus, per element type, an
 `xml_<name>Allocator` / `Constructor` / `Destructor`. NULL-safe via
 `ReallocateMemory` / `AllocateElement` / `ConstructElement` / `DestroyElement`:
-a missing factory or member falls back to `realloc`/`alloc_`/no-op.
+a missing factory or member falls back to `realloc`/`alloc_`/no-op. Every
+allocation of a parse — the tree, the marshalled string and expat's own memory
+— goes through `xml_realloc` when it is set (`size == 0` frees, `ptr == NULL`
+allocates), so a counting or arena allocator sees all of it:
+
+```c
+static void* my_realloc(const struct xml_typeFactory* f, void* p, size_t n,
+                        const char* file, const unsigned line);
+xml_typeFactory factory = {0};
+factory.xml_realloc = my_realloc;
+xml_typelist* doc = xml_unmarshal(buf, len, &factory);
+```
 
 **Marshal / unmarshal entry points** (the only three public functions):
 
@@ -85,22 +117,42 @@ void          xml_destroy(xml_typelist** ppDoc, const xml_typeFactory*);
 returns the root node; the callbacks `startElement_`/`endElement_`/
 `elementContent_` build the tree on an `xml_context_t_` stack (fixed depth =
 schema's max element depth). `xml_marshal` walks the tree and returns a freshly
-`malloc`'d `char*` (plain buffer, no hidden header — `free()` it). `xml_destroy`
-tears the tree down through the factory.
+allocated `char*` (plain buffer, no hidden header — `free()` it, or release it
+through `xml_realloc(…, 0, …)` when the factory sets one). `xml_destroy` tears
+the tree down through the factory.
+
+**Strict parsing.** A document the schema does not describe is rejected, never
+half-read: an element whose name, namespace or position (parent) is not
+declared, non-whitespace text inside an element that has no text content
+(whitespace between child elements is fine), malformed XML (including an
+unbound prefix) and a facet violation all call the `static` `xml_reject_`,
+which prints `xml: <reason> (<detail>)` to stderr and `exit(1)`s. `xml_unmarshal`
+therefore never returns `NULL` for a bad document — the process ends.
 
 **Facet validation.** Range / length / enum checks are emitted inline in
 `endElement_` (via `c_facetChecks`) on the element's content string. **On
-violation it calls `xml_invalid_`, which prints
-`xml: facet violation (<label>)` to stderr and `exit(1)`s** — a hard abort, no
-recovery. Pattern facets are skipped. Numeric enums/ranges are checked against
+violation it prints `xml: facet violation (<label>)` to stderr and
+`exit(1)`s** — a hard abort, no recovery. Pattern facets are skipped. Numeric enums/ranges are checked against
 the `atoll`-parsed value, string enums via a collision-safe `sdbm` switch.
 
-**Namespaces.** Gated on `targetNamespace`; non-namespaced schemas are
-unchanged. A deterministic synthesized prefix (`c_nsTagName`/`namespace`
-template) is used since the XSD source prefix isn't in the model — qualified
-nodes are emitted `prefix:name` with `xmlns:` declared on the root; an
-unqualified root binds the default `xmlns`. Element dispatch hashes the wire tag
-(prefixed when qualified); hash collisions add a `strcmp` confirm.
+**Namespaces.** The parser is namespace-aware: an element or attribute is
+matched by its namespace URI and local name, never by its prefix, so a document
+may use any prefixes (or a default `xmlns`) as long as each name is in the
+namespace the schema gives it. Global elements, `ref=`s to them and
+`form`/`elementFormDefault`-qualified locals are namespaced; unqualified locals
+and attributes are in no namespace. A schema may span several namespaces
+(`xs:import`): the same local name in two namespaces is two distinct elements,
+and one in the wrong namespace is rejected. On marshal each namespace gets a
+synthesized prefix (`ns` for one, `ns1`..`nsN` in URI order for several — the
+XSD's own prefixes are not in the model), every qualified name is written
+`prefix:name`, and all the namespaces are declared on the document root, so
+the output re-parses strictly.
+
+**Name dispatch.** Element and attribute names are matched by the 32-bit
+`sdbm` hash of the parser's expanded name (`uri:local`, or `local`); a `strcmp`
+is emitted only where two names of the schema share a hash. An undeclared name
+that happens to hash like a declared one (same parent for an element, same
+owner for an attribute) is therefore taken for it instead of being rejected.
 
 **base64/hex & lists.** `base64Binary`/`hexBinary` use libb64 codecs.
 `list`-typed values get a `xml_list_t_` growable array + a whitespace tokenizer
@@ -139,14 +191,34 @@ root array to `xml_marshal`.
 - `xml_unmarshal` parses the **entire** buffer at once — it is not a streaming
   API (unlike SAX's chunked `xml_unmarshal`).
 - The parse stack is a fixed-size array sized to the schema's max element depth;
-  documents nested deeper than the schema allows are not supported.
+  documents nested deeper than the schema allows are not supported. A recursive
+  schema gets 64 further levels; a document nested deeper is rejected.
 - Element/attribute typedefs are **pointer** types (`xml_foo` is
   `struct xml_foo *`).
-- Facet violations call `exit(1)`; don't feed untrusted input expecting graceful
-  failure.
+- The type enumerators are the element names upper-cased, so two elements that
+  differ only in case (`document` / `Document`) do not compile; use
+  [c-xml-expat](c-xml-expat.md) for such a schema.
+- A rejected document (see *Strict parsing*) calls `exit(1)`; don't feed
+  untrusted input expecting graceful failure.
 - libb64 is linked unconditionally for this target, even without base64/hex.
 - **DOM vs SAX:** pick **c-xml-expat-dom** when you want the full document in
   memory as a navigable `xml_typelist` tree (random access, whole-document
   re-marshal, inline scalar storage minimizing allocations). Pick
   [c-xml-expat](c-xml-expat.md) for streaming / low-memory parsing where you
   handle each element via a callback as it closes.
+
+## Migrating from 0.2.x
+
+- **Namespaces are enforced.** 0.2.x matched the literal prefix it had
+  synthesized (`ns:`), or no namespace at all; a namespaced schema now accepts
+  any prefix but requires the right namespace URI. Marshalled output always
+  uses a prefix for a namespaced name — a root that 0.2.x wrote as
+  `<record xmlns="urn:x">` is now `<ns:record xmlns:ns="urn:x">`.
+- **Undeclared content is an error.** 0.2.x silently skipped an unknown element
+  and its subtree, dropped stray text and ignored malformed XML; all three now
+  end the process (see *Strict parsing*).
+- **`fixed` attributes always have a value.** A scalar attribute with `fixed`
+  changes from a nullable pointer field to a by-value field pre-filled with the
+  fixed value; a string one is pre-filled instead of `NULL`.
+- **`-cnamespace`** is new; without it every generated name is as before. The
+  non-public `gspFactory` symbol is now `static`.

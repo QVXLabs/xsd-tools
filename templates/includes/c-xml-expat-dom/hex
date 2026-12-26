@@ -12,15 +12,15 @@ function hex:new(typeFactory, typedef)
 end
 
 function hex:typeName()
-   return ("xml_hex")
+   return cname("hex")
 end
 
 function hex:typeDef()
    out = stringBuffer:new()
-   out:append("typedef struct xml_hex {\n")
+   out:append("typedef struct "..cns.."_hex {\n")
    out:append("  unsigned  size_;\n")
    out:append("  void * pData_;\n")
-   out:append("} * xml_hex;\n")
+   out:append("} * "..cns.."_hex;\n")
    return out:str()
 end
 
@@ -31,7 +31,7 @@ end
 function hex:defMarshal()
    out = stringBuffer:new()
    out:append("static void\n")
-   out:append("xml_hex_marshal_(const xml_hex val, char ** ppOut, const xml_typeFactory * pFactory) {\n")
+   out:append(cns.."_hex_marshal_(const "..cns.."_hex val, char ** ppOut, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  int ndx;\n")
    out:append("  static const char hexTbl[] = { \n")
    out:append("    '0', '1', '2', '3', '4', '5', '6', '7', \n")
@@ -51,8 +51,8 @@ end
 
 function hex:defUnmarshal()
    out = stringBuffer:new()
-   out:append("static xml_hex\n")
-   out:append("xml_hex_unmarshal_(const char * pVal, const xml_typeFactory * pFactory) {\n")
+   out:append("static "..cns.."_hex\n")
+   out:append(cns.."_hex_unmarshal_(const char * pVal, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  static const unsigned char hexTbl[256] = {")
    out:append("    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,\n")
    out:append("    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,\n")
@@ -72,7 +72,7 @@ function hex:defUnmarshal()
    out:append("    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1\n")
    out:append("  };\n")
    out:append("  unsigned char * pOutItr, shiftFlag = 0x4, accum = 0;\n")
-   out:append("  xml_hex pRet = alloc_(sizeof(struct xml_hex), pFactory);\n")
+   out:append("  "..cns.."_hex pRet = alloc_(sizeof(struct "..cns.."_hex), pFactory);\n")
    out:append("  pRet->pData_ = alloc_(strlen(pVal) >> 1, pFactory);\n")
    out:append("  for (pOutItr = (unsigned char *)(pRet->pData_); *pVal; ++pVal) {\n")
    out:append("    const unsigned char bin = hexTbl[*((unsigned char *)pVal)];\n")
@@ -93,8 +93,8 @@ end
 
 function hex:defDestroy()
    out = stringBuffer:new()
-   out:append("static xml_hex\n")
-   out:append("xml_hex_destroy_(xml_hex pVal, const xml_typeFactory * pFactory) {\n")
+   out:append("static "..cns.."_hex\n")
+   out:append(cns.."_hex_destroy_("..cns.."_hex pVal, const "..cns.."_typeFactory * pFactory) {\n")
    out:append("  if (pVal) {\n")
    out:append("    pVal->pData_ = ReallocateMemory(pFactory, pVal->pData_, 0);\n")
    out:append("    pVal = ReallocateMemory(pFactory, pVal, 0);\n")
