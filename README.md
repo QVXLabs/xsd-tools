@@ -1,8 +1,12 @@
 # xsd-tools
 
-**One XSD schema in, idiomatic marshalling code out — for C, C++, Python,
-Java, and TypeScript.** Stop hand-writing parsers; generate them, validation
-and all.
+**One XSD schema in, fast idiomatic bindings out — for C, C++, Python, Java,
+and TypeScript.** Stop hand-writing parsers; generate them.
+
+xsd-tools is a **binding generator, not a validator.** The code it emits is
+built to read and write documents quickly on input you mostly trust; it does
+not check a document against the schema (see
+[Not a validator](#not-a-validator)).
 
 Build status (one badge per CI build, all on push/PR to `master`):
 
@@ -23,8 +27,8 @@ separate, slowly-drifting hand-rolled implementations.
 xsd-tools takes that schema and generates the marshalling & unmarshalling code
 for **ten targets across five languages from a single XSD**, every one
 round-trip tested in CI. The generated code isn't a lowest-common-denominator
-blob either — it's idiomatic per target, enforces the schema's own validation
-rules, and carries your `xs:documentation` through as comments.
+blob either — it's idiomatic per target, built to run fast rather than to
+police its input, and carries your `xs:documentation` through as comments.
 
 Need a target it doesn't ship? Adding one is **a Lua template — no C++ to
 write, no rebuild.** Try it in ten seconds against the bundled example:
@@ -62,11 +66,15 @@ Most targets construct schema types through overridable factory methods, so cons
   * **Extend without touching C++.** Output is driven by simple Lua
     [templates](templates/); a new target is a template file, not a fork and a
     rebuild. Copy the closest existing one and adapt the format-specific bits.
-  * **Restriction facets are enforced, not just documented.** Generated
-    unmarshallers validate XSD restriction facets at parse time — range,
-    length, and enumeration on both elements and attributes — so out-of-range
-    values are rejected instead of silently accepted. (Document structure is
-    not validated — see the [capability map](docs/limitations.md).)
+  * **Fast by design.** The bindings spend their time on your data, not on
+    re-checking it. The C and C++ XML targets stream through expat and
+    dispatch elements and attributes on a precomputed hash rather than string
+    compares; `c-xml-expat` keeps element structs on its parse stack, so the
+    default path does no per-element heap allocation.
+  * **Made for input you trust.** The schema tells the generator what shape
+    your data has; the generated code then assumes documents have that shape.
+    Range, length, and enumeration facets are still checked on unmarshal as a
+    cheap guard against bugs — but that is a sanity check, not validation.
   * **Tighter types for free.** A facet-bounded integer narrows to the smallest
     type that fits (`0..255` → `uint8_t` in C, `Short` in Java), so the
     generated structs cost what they should.
@@ -82,10 +90,34 @@ Most targets construct schema types through overridable factory methods, so cons
     generates is not — use it in anything, commercial or not (see
     [License](#license)).
 
+### Not a validator ###
+
+xsd-tools reads the XSD to learn the *shape* of your data — which types,
+fields, and names to generate — not to police documents against it. The
+generated code assumes the other end speaks the same schema: your own
+services, files you wrote, a pipeline you control.
+
+  * Element order, `choice` exclusivity, occurrence counts, missing required
+    attributes, `pattern` facets, and identity constraints (`key` / `keyref` /
+    `unique`) are not checked. Nothing is checked on marshal.
+  * The facets that are checked on unmarshal (range, length, enumeration) are
+    not a security boundary. In the C XML targets a violation ends the process
+    (`abort()` / `exit(1)`) instead of returning an error.
+  * The expat targets match names by hash with no confirming string compare,
+    so an unknown name can alias an expected one, and `c-xml-expat` silently
+    skips elements the schema does not allow.
+
+If documents come from a party you don't trust, run them through a validating
+parser first (`xmllint --schema`, Xerces, …) and hand only the accepted ones to
+the generated code. Each [per-target guide](docs/templates/) spells out what
+that target does with bad input; the
+[capability map](docs/limitations.md#shapes-the-generated-code-but-not-validated)
+lists what shapes the generated code without being validated.
+
 ### See it work ###
 [`examples/`](examples/) has a guided, end-to-end walkthrough — a small library
 catalog schema and the real generated output across several targets (showing
-annotations-as-comments, facet validation, and type narrowing). Each
+annotations-as-comments, facet checks, and type narrowing). Each
 [per-target guide](docs/templates/) then shows that target's generated API and
 a marshal/unmarshal example. For a quick look, just run the tool — e.g.
 `xsdb python-sax examples/library.xsd` prints the generated Python to stdout.
