@@ -72,9 +72,8 @@ Most targets construct schema types through overridable factory methods, so cons
     compares; `c-xml-expat` keeps element structs on its parse stack, so the
     default path does no per-element heap allocation.
   * **Made for input you trust.** The schema tells the generator what shape
-    your data has; the generated code then assumes documents have that shape.
-    Range, length, and enumeration facets are still checked on unmarshal as a
-    cheap guard against bugs — but that is a sanity check, not validation.
+    your data has; the generated code then assumes documents have that shape
+    and checks no value against the schema at run time.
   * **Tighter types for free.** A facet-bounded integer narrows to the smallest
     type that fits (`0..255` → `uint8_t` in C, `Short` in Java), so the
     generated structs cost what they should.
@@ -98,11 +97,10 @@ generated code assumes the other end speaks the same schema: your own
 services, files you wrote, a pipeline you control.
 
   * Element order, `choice` exclusivity, occurrence counts, missing required
-    attributes, `pattern` facets, and identity constraints (`key` / `keyref` /
-    `unique`) are not checked. Nothing is checked on marshal.
-  * The facets that are checked on unmarshal (range, length, enumeration) are
-    not a security boundary. In the C XML targets a violation ends the process
-    (`abort()` / `exit(1)`) instead of returning an error.
+    attributes, restriction facets, and identity constraints (`key` / `keyref` /
+    `unique`) are not checked — on unmarshal or on marshal.
+  * Facets only size the generated types: a range picks the integer width,
+    and a value outside the range is not reported.
   * The expat targets match names by hash with no confirming string compare,
     so an unknown name can alias an expected one, and `c-xml-expat` silently
     skips elements the schema does not allow.
@@ -117,7 +115,7 @@ lists what shapes the generated code without being validated.
 ### See it work ###
 [`examples/`](examples/) has a guided, end-to-end walkthrough — a small library
 catalog schema and the real generated output across several targets (showing
-annotations-as-comments, facet checks, and type narrowing). Each
+annotations-as-comments and type narrowing). Each
 [per-target guide](docs/templates/) then shows that target's generated API and
 a marshal/unmarshal example. For a quick look, just run the tool — e.g.
 `xsdb python-sax examples/library.xsd` prints the generated Python to stdout.

@@ -27,8 +27,8 @@ import { Element } from "./Element";
 ]
 [@lua -- a builder function per complex type, mirroring the Java driver
 	local outbuf = stringBuffer:new()
-	-- Facet-aware sample so the built value passes the emitted validation;
-	-- fall back to the type's random generator otherwise.
+	-- Facet-aware sample when the type is restricted; fall back to the
+	-- type's random generator otherwise.
 	local function sampleFor(ti, facets)
 		if facets then
 			local s

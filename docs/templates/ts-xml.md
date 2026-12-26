@@ -31,7 +31,7 @@ target the generated code supports — with `strict: true` and CommonJS modules.
   defaults are assigned in the constructor. Methods: `localName()`,
   `namespaceURI()` when the element is in a namespace, `childType()` when it
   has child elements, `marshalAttributes()` / `readAttributes()`,
-  `marshalText()` / `readText()` for leaves, and `validate()`.
+  `marshalText()` / `readText()` for leaves.
 - **`Element.ts`** — abstract base. Holds ordered `children` and a `factory`
   reference, and converts to/from the fast-xml-parser `preserveOrder` node shape
   (`toNode()` / `readNode()`). `FxpNode` is the node type; `ATTR_PREFIX` is
@@ -50,10 +50,8 @@ target the generated code supports — with `strict: true` and CommonJS modules.
 
 Feature mapping:
 
-- **Facet validate()** — range / length / enumeration facets emit guards that
-  `throw new Error(...)` on violation; `readNode` calls `validate()` after a
-  node is populated. Enumerations hoist a module-level `ReadonlySet`. Pattern
-  facets are not enforced.
+- **Facets** — restriction facets are not checked; a value outside a range,
+  length or enumeration unmarshals like any other.
 - **Namespace** — every namespace the schema uses gets a prefix: `tns` when
   there is one, `ns1`..`nsN` (in URI order) when there are several. All are
   declared on the document-root start tag. An element or attribute in a
@@ -172,5 +170,3 @@ const back = new Document().unmarshal(xml); // parse back through the Factory
   the ES2019 target.
 - fast-xml-parser `preserveOrder` keeps attribute order, whitespace, and
   self-closing tags stable, so round-trips are byte-stable.
-- A `validate()` is emitted only for types carrying enforceable facets;
-  pattern facets are accepted but not checked.

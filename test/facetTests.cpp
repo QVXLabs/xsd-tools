@@ -1,6 +1,6 @@
 /*
- * facetTests.cpp — assertions on the actual generated TARGET output for the
- * D2/D2b facet work. The xsdparse goldens only cover the parser-model dump
+ * facetTests.cpp — assertions on the actual generated TARGET output (facet
+ * narrowing, attributes, namespaces). The xsdparse goldens only cover the parser-model dump
  * (templates/test), not target code, so these regenerate each target via
  * XsdTools::Generate and inspect the emitted source directly.
  *
@@ -60,26 +60,29 @@ TEST(Narrowing, CUint16Boundary) {
 	                "uint16_t"));
 }
 
-/* D2 attribute validation: a faceted ATTRIBUTE emits a real check (this was
- * dead code until attribute facets were bridged). */
-TEST(Facets, AttributeValidationEmitted) {
-	const std::string out = gen("python-sax", CORPUS + "facet_attr.xsd");
-	EXPECT_TRUE(has(out, "_size"));
-	EXPECT_TRUE(has(out, "not permitted"));
-}
-
-/* cpp-xml-expat enum validation: a large string enum (>8 values) uses the O(1)
- * sdbm hash-switch (each case confirmed by strcmp); a small enum keeps the cheap
- * strcmp chain. */
-TEST(Facets, CppEnumHashSwitchForLargeEnum) {
-	const std::string out = gen("cpp-xml-expat", CORPUS + "facet_enum_large.xsd");
-	EXPECT_TRUE(has(out, "switch (sdbmHash_(state_)) {"));
-	EXPECT_TRUE(has(out, "if (!std::strcmp(state_, \"alpha\")) break;"));
-}
-TEST(Facets, CppEnumChainForSmallEnum) {
-	const std::string out = gen("cpp-xml-expat", CORPUS + "facet_attr.xsd");
-	EXPECT_TRUE(has(out, "!std::strcmp(size_, \"small\") || "));
-	EXPECT_FALSE(has(out, "switch (sdbmHash_(size_))"));  // no hash-switch
+/* Facets shape the generated types only: no target emits a runtime check. */
+TEST(Facets, NoRuntimeChecksEmitted) {
+	const char* targets[] = {
+		"c-json-jsonc", "c-xml-expat", "c-xml-expat-dom", "cpp-json-jsonc",
+		"cpp-xml-expat", "java-json.org", "java-xml-stax", "python-json",
+		"python-sax", "ts-xml",
+	};
+	const char* fixtures[] = {
+		"facet_range.xsd", "facet_enum.xsd", "facet_enum_large.xsd",
+		"facet_strlen.xsd", "facet_attr.xsd",
+	};
+	const char* traces[] = {
+		"validate", "ERR_FACET", "invalid_", "facet violation",
+		"out of range", "not permitted", "bad length", "frozenset",
+		"Set<String>", "ReadonlySet",
+	};
+	for (const char* target : targets)
+		for (const char* fixture : fixtures) {
+			const std::string out = gen(target, CORPUS + fixture);
+			for (const char* trace : traces)
+				EXPECT_FALSE(has(out, trace))
+					<< target << " " << fixture << ": " << trace;
+		}
 }
 
 /* Regression (bug C): a defaulted attribute (default="0") emits the default

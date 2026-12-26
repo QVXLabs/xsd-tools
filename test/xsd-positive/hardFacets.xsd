@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <schema>
-	<!-- facet enforcement + integer narrowing on elements and attributes -->
+	<!-- integer narrowing from facets on elements and attributes -->
 	<simpleType name="byteRange">
 		<restriction base="int">
 			<minInclusive value="0"/>

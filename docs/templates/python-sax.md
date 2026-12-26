@@ -59,21 +59,10 @@ self._elemTbl = {
 `(uri, localname)` pair). To inject a subtype, subclass the document root and
 reassign an entry in `_elemTbl` after the base `__init__`.
 
-### Facet validation
+### Facets
 
-When an element's content or an attribute carries XSD facets, the class gets a
-`validate()` method that `unmarshal` calls automatically. Checks raise
-`ValueError` on violation. Supported facet kinds: numeric **range**
-(`minInclusive`/`maxInclusive`), **length** (`length`/`minLength`/`maxLength`),
-and **enumeration** (membership against a module-level `frozenset`). Pattern
-facets are not enforced.
-
-```python
-def validate(self):
-    _v = self._content[0] if self._content else None
-    if _v is not None and not (1 <= _v <= 5):
-        raise ValueError("content: out of range")
-```
+Restriction facets are not checked; a value outside a range, length or
+enumeration unmarshals like any other.
 
 ### Namespaces
 
@@ -158,5 +147,5 @@ doc.marshal(sys.stdout)
   `isinstance(node, _xmlelement)`.
 - The handler's `startDocument` seeds the stack with a fixed placeholder tuple;
   the real root content is collected from the stack after parsing.
-- Pattern facets are accepted by the schema but not validated.
-- Marshalling does no validation; `validate()` runs only on `unmarshal`.
+- Restriction facets are accepted by the schema but not validated, on
+  unmarshal or on marshal.

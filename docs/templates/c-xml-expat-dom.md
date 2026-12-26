@@ -124,16 +124,14 @@ the tree down through the factory.
 **Strict parsing.** A document the schema does not describe is rejected, never
 half-read: an element whose name, namespace or position (parent) is not
 declared, non-whitespace text inside an element that has no text content
-(whitespace between child elements is fine), malformed XML (including an
-unbound prefix) and a facet violation all call the `static` `xml_reject_`,
+(whitespace between child elements is fine) and malformed XML (including an
+unbound prefix) all call the `static` `xml_reject_`,
 which prints `xml: <reason> (<detail>)` to stderr and `exit(1)`s. `xml_unmarshal`
 therefore never returns `NULL` for a bad document — the process ends.
 
-**Facet validation.** Range / length / enum checks are emitted inline in
-`endElement_` (via `c_facetChecks`) on the element's content string. **On
-violation it prints `xml: facet violation (<label>)` to stderr and
-`exit(1)`s** — a hard abort, no recovery. Pattern facets are skipped. Numeric enums/ranges are checked against
-the `atoll`-parsed value, string enums via a collision-safe `sdbm` switch.
+**Facets.** Restriction facets are not checked. A known integer range only
+narrows the stored type; a value outside the range is kept in the tree like
+any other.
 
 **Namespaces.** The parser is namespace-aware: an element or attribute is
 matched by its namespace URI and local name, never by its prefix, so a document

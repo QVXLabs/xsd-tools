@@ -94,19 +94,12 @@ callback with a fully-populated, stack-lifetime `json_<name>*` and the parent's
 out anything you need to keep. `realloc` on the marshaller is the single
 required hook (allocator for the whole pipeline).
 
-### Facet validation
+### Facets
 
-For an element whose content/attributes carry restriction facets, a
-`static int validate_<name>_(const json_<name>*)` is emitted, returning non-zero
-on violation. Numeric `minInclusive`/`maxInclusive` become a range check;
-string `length`/`min`/`maxLength` become a `strlen` check; enumerations switch
-on the seed-0 SDBM hash of the value (strcmp-confirmed on hash collision). On the
-unmarshal path the validation guards only the notify callback: an invalid object
-is **silently skipped** (the `unmarshal_<name>` callback never fires) but is
-still destroyed normally. Marshalling does not validate. Pattern facets are not
-enforced. Integer ranges with both bounds known also narrow the C member to the
-smallest fixed-width int that holds the range (the `1..5` `integer` below becomes
-`uint8_t`).
+Restriction facets are not checked, on unmarshal or on marshal. An integer
+range with both bounds known narrows the C member to the smallest fixed-width
+int that holds the range (the `1..5` `integer` below becomes `uint8_t`); a
+value outside the range is delivered to your callback like any other.
 
 ### base64 / hex / list
 
@@ -136,18 +129,12 @@ as a JSON array.
 xsdb --out-dir build c-json-jsonc rating.xsd
 ```
 
-The range narrows the member to `uint8_t` and emits a validator:
+The range narrows the member to `uint8_t`:
 
 ```c
 typedef struct {
 	uint8_t	Content_;
 } json_rating;
-
-static int validate_rating_(const json_rating* pObj) {
-	if (!((pObj->Content_) >= 1 && (pObj->Content_) <= 5))
-		return -1;
-	return 0;
-}
 ```
 
 Driving marshal then unmarshal:
@@ -187,9 +174,6 @@ int main(void) {
   returns; deep-copy anything you keep.
 - **Attribute defaults** are applied before reading the JSON: the default is
   parsed as a JSON literal and assigned, then overwritten if the key is present.
-- **Invalid values are dropped, not reported.** Facet validation failure skips
-  the notify callback with no error signal; there is no way to distinguish "field
-  absent" from "field present but invalid" at the callback boundary.
 - Adding a new output target is template-only — no C++ change. This target lives
   in `templates/c-json-jsonc` plus the per-type subtemplates under
   `templates/includes/c-json-jsonc/`.

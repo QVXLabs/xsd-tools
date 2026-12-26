@@ -43,12 +43,8 @@ For each element the generator emits a `json_<name>` class deriving from
   element name to its class. Every unmarshal path constructs children via
   `factories[name]()`, so assigning `factories['foo'] = MySubclass` injects a
   subclass without touching generated code.
-- **Facet validation.** When an element or attribute carries facets, the class
-  gains a `validate()` method (called at the end of `unmarshal`). It raises
-  `ValueError` on violations: `range` (min/maxInclusive), `length`
-  (length/min/maxLength, measured on `len(str(_v))`), and `enumeration`
-  (numeric enums compare against a module-level `_ENUM_*` frozenset; string
-  enums compare stringified). Pattern facets are not enforced.
+- **Facets.** Restriction facets are not checked; a value outside a range,
+  length or enumeration unmarshals like any other.
 - **Binary & list handling.** `base64Binary` marshals via
   `base64.b64encode(...).decode('utf-8')` and unmarshals via `b64decode`;
   `hexBinary` uses `binascii.hexlify(...).decode('utf-8')` / `bytes.fromhex`.
@@ -86,12 +82,6 @@ class json_rating(_jsonelement):
     def unmarshal(self, obj):
         content = obj["content"]
         self._content = [int(content)]
-        self.validate()
-
-    def validate(self):
-        _v = self._content[0] if self._content else None
-        if _v is not None and not (1 <= _v <= 5):
-            raise ValueError("content: out of range")
 ```
 
 Round-trip:
@@ -107,7 +97,7 @@ doc.getContent().append(r)
 text = doc.marshal()            # -> JSON string (json.dumps inside)
 
 doc2 = rating.json_rating_xsd()
-doc2.unmarshal(json.loads(text))  # validate() runs; bad values raise ValueError
+doc2.unmarshal(json.loads(text))
 ```
 
 ## Notes
@@ -122,5 +112,5 @@ doc2.unmarshal(json.loads(text))  # validate() runs; bad values raise ValueError
 - Only the **root** class emits/consumes JSON text (`json.dumps`). Inner element
   classes work in plain Python dicts; feed the root's output through
   `json.loads` before calling its `unmarshal`.
-- Facet validation runs only on `unmarshal`, not on `marshal` or via setters.
-  Pattern facets are accepted by the parser but not enforced in generated code.
+- Restriction facets are accepted by the parser but not enforced in generated
+  code.

@@ -1,7 +1,6 @@
-[@lua -- Facet helpers: derive integer bounds, narrowest int type, and an
-	-- ordered list of abstract validation checks from a type's `facets`
-	-- sub-table (bridged in D1). Pure: no code emission. Each target renders
-	-- the returned data in its own language/type vocabulary.
+[@lua -- Facet helpers: derive integer bounds and the narrowest int type from
+	-- a type's `facets` sub-table. Pure: no code emission. Facets only size
+	-- generated types; no target emits a runtime check from them.
 
 	local function _num(facets, key)
 		local v = facets and facets[key]
@@ -80,39 +79,9 @@
 		return groups, order, collision
 	end
 
-	-- Ordered list of abstract checks a target renders into validation code:
-	--   {kind = 'range',   lo =, hi =}             numeric inclusive bounds
-	--   {kind = 'length',  min =, max =, exact =}  string / list length
-	--   {kind = 'enum',    values = {...}}         allowed values
-	--   {kind = 'pattern', regexes = {...}}        XSD regexes (P3)
-	function facets_checks(facets)
-		local checks = {}
-		if not facets then return checks end
-		local lo, hi = facets_intRange(facets)
-		if lo or hi then
-			checks[#checks + 1] = {kind = 'range', lo = lo, hi = hi}
-		end
-		local lmin = _num(facets, 'minLength')
-		local lmax = _num(facets, 'maxLength')
-		local lexact = _num(facets, 'length')
-		if lmin or lmax or lexact then
-			checks[#checks + 1] =
-				{kind = 'length', min = lmin, max = lmax, exact = lexact}
-		end
-		if facets.enumeration then
-			checks[#checks + 1] = {kind = 'enum', values = facets.enumeration}
-		end
-		if facets.pattern then
-			checks[#checks + 1] = {kind = 'pattern', regexes = facets.pattern}
-		end
-		return checks
-	end
-
-	-- Facet-respecting sample values for test-vector generation (so the
-	-- positive round-trip feeds data that passes the emitted validation).
-	-- Return nil when no facet constrains the value; the caller then falls
-	-- back to its own random generator. Pattern facets (P3) are not modelled
-	-- here, so a sampler returns nil for pattern-only restrictions.
+	-- Facet-respecting sample values for test-vector generation, so a sampled
+	-- integer fits its narrowed type. Return nil when no facet constrains the
+	-- value; the caller then falls back to its own random generator.
 
 	-- An integer literal (string) inside the range / enumeration.
 	function facets_sampleInt(facets)

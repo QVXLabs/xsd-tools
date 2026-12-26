@@ -1,7 +1,5 @@
 <?xml version="1.0"?>
-<!-- faceted ATTRIBUTE (enum) on a non-root element -> exercises attribute-
-     validation emission (the element needs a validate() method, so it must
-     not be the schema root). -->
+<!-- faceted ATTRIBUTE (enum) on a non-root element; no check is emitted -->
 <schema>
 	<element name="catalog">
 		<complexType>

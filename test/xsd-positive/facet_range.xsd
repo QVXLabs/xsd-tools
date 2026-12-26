@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- integer range 1..5 (e.g. a rating) -> validate bounds; narrows to uint8_t -->
+<!-- integer range 1..5 (e.g. a rating) -> narrows to uint8_t; bounds not checked -->
 <schema>
 	<element name="rating" type="ratingType" />
 	<simpleType name="ratingType">

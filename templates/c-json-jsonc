@@ -187,15 +187,6 @@ void json_unmarshal_ex(json_marshaller* pMarshaller, const json_buffer* pBuf, in
 	end)
 	return hasParent and 'static __thread uint32_t gtlssIdCnt = 1;\n' or ''
 ]
-/* Codegen pairs sdbm_hash(literal) with this seed-0 runtime hash so enum
-   validation can switch on the hash instead of a strcmp chain. */
-JSON_NO_UNUSED_WARNING
-static uint32_t SDBMHash_(uint32_t hash, const char* pName) {
-	for (; *pName; ++pName)
-		hash = *pName + (hash << 6) + (hash << 16) - hash;
-	return hash;
-}
-
 static inline void buffer_init_(json_marshaller* pMarshaller, json_buffer* pBuf) {
 	pBuf->pBuf_ = pMarshaller->realloc(pMarshaller, pBuf->pBuf_, 256);
 	pBuf->size_ = 256;
@@ -404,97 +395,8 @@ const json_[@lua return schemaName]_factories* json_[@lua return schemaName]_def
 	return &g_defaultFactories;
 }
 
-[@lua -- output facet-validation helpers (D2): per element with restricted
-	-- content/attributes, a validate_<name>_ returning non-zero on violation.
-	-- Pattern facets (P3) are not enforced. No-op (returns 0) when unrestricted.
+[@lua -- forward-declare per-element unmarshalElm helpers
 	local outbuf = stringBuffer:new()
-	-- Emit checks for one lvalue `expr` of c_type `ctype` against `facets`.
-	local function cChecks(expr, ctype, facets)
-		local out = stringBuffer:new()
-		local isStr = (ctype == ctype_char_p)
-		local function fail() out:append('\t\treturn -1;\n') end
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' and not isStr then
-				local parts = {}
-				if c.lo then parts[#parts + 1] = '(' .. expr .. ') >= ' .. c.lo end
-				if c.hi then parts[#parts + 1] = '(' .. expr .. ') <= ' .. c.hi end
-				out:append('\tif (!(' .. table.concat(parts, ' && ') .. '))\n')
-				fail()
-			elseif c.kind == 'length' and isStr then
-				local n = '(' .. expr .. ' ? strlen(' .. expr .. ') : 0)'
-				local parts = {}
-				if c.exact then parts[#parts + 1] = n .. ' == ' .. c.exact end
-				if c.min then parts[#parts + 1] = n .. ' >= ' .. c.min end
-				if c.max then parts[#parts + 1] = n .. ' <= ' .. c.max end
-				out:append('\tif (!(' .. table.concat(parts, ' && ') .. '))\n')
-				fail()
-			elseif c.kind == 'enum' and not isStr then
-				-- numeric enum: compare the parsed value directly
-				local conds = {}
-				table.map(c.values, function(_, v)
-					conds[#conds + 1] = '(' .. expr .. ') == ' .. v
-				end)
-				out:append('\tif (!(' .. table.concat(conds, ' || ') .. '))\n')
-				fail()
-			elseif c.kind == 'enum' then
-				-- string enum: switch on the seed-0 sdbm hash of the value.
-				-- Group values by hash; a collision-free group emits a bare
-				-- case, a colliding group strcmp-confirms before accepting.
-				local byHash, order = sdbm_group(c.values)
-				out:append('\tif (!' .. expr .. ') return -1;\n')
-				out:append('\tswitch (SDBMHash_(0, ' .. expr .. ')) {\n')
-				table.map(order, function(_, h)
-					local vs = byHash[h]
-					if #vs == 1 then
-						out:append('\tcase ' .. h .. 'u: break;\n')
-					else
-						-- hash collision: confirm the exact literal
-						local ors = {}
-						table.map(vs, function(_, v)
-							ors[#ors + 1] = '!strcmp(' .. expr .. ', "' .. cEscape(v) .. '")'
-						end)
-						out:append('\tcase ' .. h .. 'u:\n')
-						out:append('\t\tif (' .. table.concat(ors, ' || ') .. ') break;\n')
-						out:append('\t\treturn -1;\n')
-					end
-				end)
-				out:append('\tdefault: return -1;\n')
-				out:append('\t}\n')
-			end
-		end)
-		return out:str()
-	end
-	-- which elements carry facet restrictions
-	local function nodeFacets(node)
-		local emitted = {}
-		local text = schema_text(node)
-		if text and text.facets then
-			local ct = c_narrowCType(text.type, text.facets)
-			emitted[#emitted + 1] =
-				cChecks(ct.buildVar('pObj->', 'Content'), ct, text.facets)
-		end
-		table.map(schema_attrs(node), function(_, attr)
-			if attr.facets then
-				local at = c_narrowCType(attr.type, attr.facets)
-				emitted[#emitted + 1] =
-					cChecks(at.buildVar('pObj->', attr.ident), at, attr.facets)
-			end
-		end)
-		local body = table.concat(emitted)
-		return (#body > 0) and body or nil
-	end
-	local validated = {}
-	table.map(elmTypes, function(_, node)
-		local body = nodeFacets(node)
-		if body then
-			validated[node.ident] = true
-			outbuf:append(table.concat({
-				'static int validate_', node.ident, '_(const json_', node.ident, '* pObj) {\n',
-				body,
-				'\treturn 0;\n}\n\n',
-			}))
-		end
-	end)
 	table.map(elmTypes, function(_, node)
 		outbuf:append(table.concat({
 			'static void unmarshalElm_', node.ident, '_(json_marshaller* pMarshaller, struct json_object* pJson, const json_', schemaName, '_factories* pFactories, uint32_t parentId);\n',
@@ -546,17 +448,8 @@ const json_[@lua return schemaName]_factories* json_[@lua return schemaName]_def
 		table.map(schema_children(node), function(_, edge)
 			outbuf:append(jsonc_unmarshalChild(edge, 'pJson', 'pObj->eid_', '\t'))
 		end)
-		-- notify + destroy attributes/content. The validation guard (D2) wraps
-		-- only the notify in braces so the destroy/realloc below always run.
-		if validated[node.ident] then
-			outbuf:append(table.concat({
-				'\tif (0 == validate_', node.ident, '_(pObj)) {\n',
-				'\t\tpMarshaller->unmarshal_', node.ident, '(pMarshaller, pObj, parentId);\n',
-				'\t}\n',
-			}))
-		else
-			outbuf:append('\tpMarshaller->unmarshal_'..node.ident..'(pMarshaller, pObj, parentId);\n')
-		end
+		-- notify, then destroy attributes/content
+		outbuf:append('\tpMarshaller->unmarshal_'..node.ident..'(pMarshaller, pObj, parentId);\n')
 		table.map(attrs, function(_, attrib)
 			local attribType = c_narrowCType(attrib.type, attrib.facets)
 			outbuf:append(table.concat({

@@ -346,7 +346,6 @@ function outputXmlEndElement(XSDDoc)
              mixedType:typeName(),
              mixedType:typeEnum())
            )
-           str:append(c_facetChecks(name, "pContentStr", contentTypedef.facets, contentTypedef))
         end
         str:append(
           ("      PopElement(%s, pTop->pData_, pCtx);\n"):format(
@@ -596,7 +595,6 @@ typedef struct {
 /* ------------ */
 static unsigned sdbmHash_(const char *);
 static void [@lua return cns]_reject_(const char *, const char *);
-static void [@lua return cns]_invalid_(const char *);
 static XML_Memory_Handling_Suite * [@lua return CNS]_initMemSuite_(const [@lua return cns]_typeFactory *);
 static void * [@lua return cns]_realloc_(const [@lua return cns]_typeFactory *, void*, size_t, const char *, const unsigned);
 static void * malloc_(size_t);
@@ -697,11 +695,6 @@ static void
 [@lua return cns]_reject_(const char * pWhy, const char * pWhat) {
   fprintf(stderr, "[@lua return cns]: %s (%s)\n", pWhy, pWhat);
   exit(1);
-}
-/* ------------ */
-static void
-[@lua return cns]_invalid_(const char * pWhat) {
-  [@lua return cns]_reject_("facet violation", pWhat);
 }
 /* ------------ */
 static XML_Memory_Handling_Suite *

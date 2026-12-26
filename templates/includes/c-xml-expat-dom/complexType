@@ -176,7 +176,6 @@ function complexType:defUnmarshal(elementName)
                (indent.."pRet->%s = UnmarshalAttribute(%s, ppAttribs[1], pFactory);\n"):format(
                   atrName, atrType:typeName()))
          end
-         b:append(c_facetChecks(atrName, "ppAttribs[1]", atrTypedef.facets, atrTypedef))
          return b:str()
       end
       -- By-value scalar defaults have no NULL sentinel, so pre-fill the

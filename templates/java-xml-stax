@@ -109,7 +109,6 @@ public abstract class Element {
 	/* New child for a start tag named (ns, ln); null when it has no such. */
 	protected Element createChild(String ns, String ln) { return null; }
 	protected void readContent() {}
-	protected void validate() {}
 	protected void marshalAttributes(XMLStreamWriter w)
 			throws XMLStreamException {}
 	protected void marshalContent(XMLStreamWriter w)
@@ -189,7 +188,6 @@ public abstract class Element {
 				_buf.append(r.getText());
 			} else if (ev == XMLStreamConstants.END_ELEMENT) {
 				readContent();
-				validate();
 				return;
 			}
 		}
@@ -277,51 +275,6 @@ public class Document {
 }
 [@lua -- emit one <Type>.java per complex type
 	local outbuf = stringBuffer:new()
-	-- Java boxed numeric types: enum guards compare `_v` numerically.
-	local javaNumeric = {Byte = true, Short = true, Integer = true,
-		Long = true, Float = true, Double = true}
-	-- Render facet checks (D2) on the local `_v` into a validate() body.
-	-- Numeric enums compare directly (no alloc); string enums hit a shared
-	-- static Set appended to `statics`. Pattern facets (P3) not enforced yet.
-	local function javaChecks(label, jt, facets, statics)
-		local out = stringBuffer:new()
-		-- guard that throws unless the value-condition `cond` holds
-		local function guard(cond, msg)
-			out:append("\t\tif (_v != null && !(" .. cond .. "))\n")
-			out:append("\t\t\tthrow new IllegalArgumentException(\""
-				.. label .. ": " .. msg .. "\");\n")
-		end
-		table.map(facets_checks(facets), function(_, c)
-			if c.kind == 'range' then
-				guard(c.lo and c.hi and (c.lo .. " <= _v && _v <= " .. c.hi)
-					or c.lo and (c.lo .. " <= _v") or ("_v <= " .. c.hi),
-					'out of range')
-			elseif c.kind == 'length' then
-				local n, parts = "String.valueOf(_v).length()", {}
-				if c.exact then parts = {n .. " == " .. c.exact} end
-				if c.min then parts[#parts + 1] = n .. " >= " .. c.min end
-				if c.max then parts[#parts + 1] = n .. " <= " .. c.max end
-				guard(table.concat(parts, " && "), 'bad length')
-			elseif c.kind == 'enum' and javaNumeric[jt] then
-				local vals = {}
-				table.map(c.values,
-					function(_, v) vals[#vals + 1] = "_v == " .. v end)
-				guard(table.concat(vals, " || "), 'not permitted')
-			elseif c.kind == 'enum' then
-				local vals = {}
-				table.map(c.values,
-					function(_, v) vals[#vals + 1] = javaStrLit(v) end)
-				-- one immutable Set built once; reused across calls
-				local set = "_ENUM_" .. label
-				statics:append("\tprivate static final java.util.Set<String> "
-					.. set .. " = new java.util.HashSet<String>(\n\t\t"
-					.. "java.util.Arrays.asList("
-					.. table.concat(vals, ", ") .. "));\n")
-				guard(set .. ".contains(_v)", 'not permitted')
-			end
-		end)
-		return out:str()
-	end
 	-- D2b: the narrowed boxed type of a numeric attribute or text `v`, or nil
 	local function narrowed(v)
 		return javaNumType(java_type_info[v.type], v.facets)
@@ -471,36 +424,6 @@ public class Document {
 				"\tpublic void set_text(", contentJType,
 				" v) { _text = v; }\n",
 			}))
-		end
-
-		-- facet validation (D2), invoked after unmarshal via Element.
-		-- Each value's checks are scoped in their own block so `_v` is local.
-		-- Pattern-only facets yield no checks, so the block is omitted.
-		local checks = stringBuffer:new()
-		local statics = stringBuffer:new()
-		local function emitChecks(jt, expr, label, facets)
-			local body = javaChecks(label, jt, facets, statics)
-				:gsub("\t\t", "\t\t\t")
-			if #body == 0 then return end
-			checks:append("\t\t{\n")
-			checks:append("\t\t\t" .. jt .. " _v = " .. expr .. ";\n")
-			checks:append(body)
-			checks:append("\t\t}\n")
-		end
-		if hasContent and text.facets then
-			emitChecks(contentJType, "_text", 'content', text.facets)
-		end
-		table.map(attrs, function(_, attr)
-			if attr.facets then
-				emitChecks(javaTypeOf(attr), "_" .. attr.ident, attr.ident,
-					attr.facets)
-			end
-		end)
-		if #checks:str() > 0 then
-			outbuf:append(statics:str())
-			outbuf:append("\t@Override protected void validate() {\n")
-			outbuf:append(checks:str())
-			outbuf:append("\t}\n")
 		end
 		outbuf:append("}\n")
 	end)
